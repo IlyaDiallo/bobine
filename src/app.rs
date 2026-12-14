@@ -30,6 +30,7 @@ pub enum Bg {
     OpenPicked(Option<PathBuf>),
     Probed(Vec<(PathBuf, Result<Media, String>, Option<RgbaImage>)>),
     Thumb(u64, Option<RgbaImage>),
+    Wave(u64, Option<Vec<u8>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,9 @@ pub struct App {
 
     pub store: MediaStore,
     pub thumbs: HashMap<u64, TextureHandle>,
+    /// Sound peaks of each media (see media::waveform), drawn in the clips of sound tracks.
+    pub waves: HashMap<u64, Arc<Vec<u8>>>,
+    pub wave_tried: HashSet<u64>,
     thumb_tried: HashSet<u64>,
     preview: Option<TextureHandle>,
     last_key: Option<(u64, i64, bool, Option<u64>, u32, u32)>,
@@ -167,7 +171,7 @@ pub struct App {
     autosaved_rev: u64,
     pub ctx_clone: Option<egui::Context>,
 
-    screenshot: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
     frames: u32,
     shot_done: Arc<AtomicBool>,
 }
@@ -215,6 +219,8 @@ impl App {
             ctx_track: None,
             store: MediaStore::new(text),
             thumbs: HashMap::new(),
+            waves: HashMap::new(),
+            wave_tried: HashSet::new(),
             thumb_tried: HashSet::new(),
             preview: None,
             last_key: None,
@@ -432,6 +438,12 @@ impl App {
                     self.busy.retain(|b| b != "import");
                     self.finish_import(results);
                 }
+                Bg::Wave(id, peaks) => {
+                    self.busy.retain(|b| b != &format!("wave{id}"));
+                    if let Some(p) = peaks {
+                        self.waves.insert(id, Arc::new(p));
+                    }
+                }
                 Bg::Thumb(id, img) => {
                     self.busy.retain(|b| b != &format!("thumb{id}"));
                     if let Some(img) = img {
@@ -542,6 +554,23 @@ impl App {
         let tex = ctx.load_texture(format!("thumb{id}"), ci, TextureOptions::LINEAR);
         self.thumbs.insert(id, tex.clone());
         Some(tex)
+    }
+
+    /// Read a media's waveform in the background (two at a time).
+    pub fn request_wave(&mut self, id: u64) {
+        if self.waves.contains_key(&id) || self.wave_tried.contains(&id) || media::tools().is_none() {
+            return;
+        }
+        if self.busy.iter().filter(|b| b.starts_with("wave")).count() >= 2 {
+            return;
+        }
+        let Some(path) = self.p.media(id).and_then(|m| m.path.clone()) else {
+            self.wave_tried.insert(id);
+            return;
+        };
+        self.wave_tried.insert(id);
+        self.busy.push(format!("wave{id}"));
+        self.background(move || Bg::Wave(id, media::waveform(&path)));
     }
 
     /// Every 20 s, keep a recovery copy of unsaved work; drop background video readers while minimized.
@@ -685,6 +714,7 @@ impl App {
                     self.store.reset_video_cache();
                     self.thumbs.clear();
                     self.thumb_tried.clear();
+                    self.wave_tried.clear();
                     for m in self.p.media.iter_mut() {
                         if m.kind != MediaKind::Image && !m.kind.infinite() {
                             if let Some(path) = m.path.clone() {
@@ -1440,7 +1470,9 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if self.frames >= 120 && (self.frames - 120) % 60 == 0 {
+        // Give background work (thumbnails, waveforms) a few more seconds to finish.
+        let waiting = !self.busy.is_empty() && self.frames < 600;
+        if !waiting && self.frames >= 120 && (self.frames - 120) % 60 == 0 {
             let done = self.shot_done.clone();
             ctx.request_screenshot(move |img| {
                 let [w, h] = img.size;

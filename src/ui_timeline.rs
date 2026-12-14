@@ -171,7 +171,8 @@ impl App {
 
     fn timeline_canvas(&mut self, ui: &mut egui::Ui) {
         let order = self.p.track_order();
-        let heights: Vec<f32> = order.iter().map(|&i| if i == MAIN_TRACK { 72.0 } else { 46.0 }).collect();
+        // Sound tracks are a little taller, to show the waveform.
+        let heights: Vec<f32> = order.iter().map(|&i| if i == MAIN_TRACK { 72.0 } else if self.p.tracks[i].kind == TrackKind::Audio { 62.0 } else { 46.0 }).collect();
         let tracks_h: f32 = heights.iter().sum();
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(vec2(avail.x, avail.y.max(120.0)), Sense::click_and_drag());
@@ -181,6 +182,10 @@ impl App {
         let tracks_area = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), pos2(rect.right(), rect.bottom() - SCROLLBAR));
         let max_v = (tracks_h - tracks_area.height()).max(0.0);
         let mut vscroll = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("tl_vscroll"))).unwrap_or(0.0).clamp(0.0, max_v);
+        // Pictures for checks can show the bottom tracks (sound).
+        if self.screenshot.is_some() && std::env::var_os("BOBINE_SHOT_TIMELINE_BOTTOM").is_some() {
+            vscroll = max_v;
+        }
 
         // Wheel: zoom with Ctrl, vertical over the headers, horizontal elsewhere.
         if resp.hovered() {
@@ -513,6 +518,7 @@ impl App {
         // Clips.
         let sel = self.sel;
         let more = self.sel_more.clone();
+        let mut want_waves: Vec<u64> = Vec::new();
         let show_kf = self.on(Feature::Keyframes);
         for c in &self.p.clips {
             let Some(r) = row_of(c.track) else { continue };
@@ -564,9 +570,46 @@ impl App {
             if !badges.is_empty() {
                 clip_p.text(pos2(cr.right() - 4.0, cr.top() + 2.0), Align2::RIGHT_TOP, badges, FontId::proportional(11.0), fg);
             }
-            // Audio: volume line.
+            // Audio: waveform (scaled by the clip's volume and fades) and volume line.
             if m.kind == MediaKind::Audio {
                 let body = Rect::from_min_max(pos2(cr.left(), cr.top() + 18.0), cr.max);
+                match self.waves.get(&m.id) {
+                    Some(peaks) if body.height() > 6.0 => {
+                        let mut mesh = egui::Mesh::default();
+                        let color = Color32::from_rgb(170, 225, 185).gamma_multiply(if c.muted { 0.35 } else { 0.85 });
+                        let x_from = body.left().max(x0).floor();
+                        let x_to = body.right().min(rect.right()).ceil();
+                        let dt = 1.0 / pps as f64;
+                        let mut x = x_from;
+                        while x < x_to {
+                            let t0 = to_t(x).max(c.start);
+                            let t1 = (t0 + dt).min(c.end());
+                            let (a, b) = (c.src_time(t0) * crate::media::WAVE_RATE, c.src_time(t1) * crate::media::WAVE_RATE);
+                            let (i0, i1) = (a.floor().max(0.0) as usize, (b.ceil() as usize).max(a.floor() as usize + 1));
+                            let peak = peaks.get(i0..i1.min(peaks.len())).and_then(|s| s.iter().max()).copied().unwrap_or(0) as f64 / 255.0;
+                            // Fades lower the level too.
+                            let local = t0 - c.start;
+                            let mut gain = c.volume as f64;
+                            if c.fade_in > 0.0 && local < c.fade_in {
+                                gain *= local / c.fade_in;
+                            }
+                            if c.fade_out > 0.0 && c.end() - t0 < c.fade_out {
+                                gain *= (c.end() - t0) / c.fade_out;
+                            }
+                            // Level on a 48 dB scale, like a sound meter: quiet passages stay visible.
+                            let lin = (peak * gain).min(1.0);
+                            let level = if lin <= 0.0 { 0.0 } else { ((20.0 * lin.log10() + 48.0) / 48.0).clamp(0.0, 1.0) };
+                            let hgt = level as f32 * (body.height() - 2.0);
+                            if hgt > 0.0 {
+                                mesh.add_colored_rect(Rect::from_min_max(pos2(x, body.bottom() - 1.0 - hgt), pos2(x + 1.0, body.bottom() - 1.0)), color);
+                            }
+                            x += 1.0;
+                        }
+                        clip_p.add(Shape::mesh(mesh));
+                    }
+                    Some(_) => {}
+                    None => want_waves.push(m.id),
+                }
                 let vy = body.bottom() - (body.height() - 4.0) * (c.volume / 2.0).clamp(0.0, 1.0) - 2.0;
                 let fi = c.fade_in as f32 * pps;
                 let fo = c.fade_out as f32 * pps;
@@ -617,6 +660,10 @@ impl App {
             if self.p.tracks[c.track].hidden || self.p.tracks[c.track].muted && m.kind == MediaKind::Audio {
                 pc.rect_filled(cr, 5.0, Color32::from_black_alpha(120));
             }
+        }
+
+        for id in want_waves {
+            self.request_wave(id);
         }
 
         // Empty timeline hint.

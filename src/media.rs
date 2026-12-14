@@ -561,6 +561,52 @@ pub fn thumbnail_of(m: &Media, text: &TextRenderer) -> Option<RgbaImage> {
     }
 }
 
+/// Peaks of a file's sound, one value (0..255) per 1/100 s, for drawing its waveform.
+pub const WAVE_RATE: f64 = 100.0;
+
+pub fn waveform(path: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let t = tools()?;
+    let mut child = command(&t.ffmpeg)
+        .args(["-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    const PER: usize = 80; // 8000 Hz / 100
+    let mut peaks = Vec::new();
+    let mut buf = vec![0u8; PER * 2 * 256];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut peak = 0u16;
+    let mut n = 0usize;
+    loop {
+        let r = match out.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(r) => r,
+        };
+        carry.extend_from_slice(&buf[..r]);
+        let whole = carry.len() / 2 * 2;
+        for pair in carry[..whole].chunks_exact(2) {
+            let v = i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs();
+            peak = peak.max(v);
+            n += 1;
+            if n == PER {
+                peaks.push(((peak as u32 * 255) / 32768).min(255) as u8);
+                peak = 0;
+                n = 0;
+            }
+        }
+        carry.drain(..whole);
+    }
+    if n > 0 {
+        peaks.push(((peak as u32 * 255) / 32768).min(255) as u8);
+    }
+    let _ = child.wait();
+    if peaks.is_empty() { None } else { Some(peaks) }
+}
+
 /// Start an outside program without showing a console window (Windows).
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
