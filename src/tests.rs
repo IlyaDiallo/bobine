@@ -1,0 +1,602 @@
+//! Checks of the editing logic and the picture engine.
+
+use crate::export::{self, Codec, ExportSettings};
+use crate::media::MediaStore;
+use crate::model::*;
+use crate::render::{self, TextRenderer};
+
+/// Exports only the sound of a saved project, to check the mix. Run with:
+/// BOBINE_PROJECT=... BOBINE_OUT=....wav cargo test -- --ignored project_sound_mix --nocapture
+#[test]
+#[ignore]
+fn project_sound_mix() {
+    let path = std::env::var("BOBINE_PROJECT").unwrap();
+    let out = std::env::var("BOBINE_OUT").unwrap();
+    let p: Project = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let with_video = std::env::var("BOBINE_WITH_VIDEO").is_ok();
+    let first = if with_video { 1 } else { 0 };
+    let (inputs, mut filters, labels) = crate::export::audio_graph(&p, 0.0, p.duration(), first);
+    filters.push(crate::export::mix_filter(&labels));
+    let tools = crate::media::tools().unwrap();
+    let mut cmd = std::process::Command::new(&tools.ffmpeg);
+    cmd.args(["-y", "-v", "warning"]);
+    if with_video {
+        cmd.args(["-f", "lavfi", "-i", "color=size=160x90:rate=25"]);
+    }
+    for i in &inputs {
+        cmd.args(["-i", i]);
+    }
+    cmd.args(["-filter_complex", &filters.join(";")]);
+    if with_video {
+        cmd.args(["-map", "0:v", "-c:v", "libx264"]);
+    }
+    cmd.args(["-map", "[aout]", "-t", &format!("{:.3}", p.duration())]).arg(&out);
+    println!("{} inputs, duration {:.2}", inputs.len(), p.duration());
+    for f in filters.iter().take(4) {
+        println!("FILTER {f}");
+    }
+    let o = cmd.output().unwrap();
+    println!("STATUS {} {}", o.status, String::from_utf8_lossy(&o.stderr));
+}
+
+/// Full export of a saved project at a small size; prints the length of the sound in the result.
+#[test]
+#[ignore]
+fn project_export_sound() {
+    let path = std::env::var("BOBINE_PROJECT").unwrap();
+    let out = std::env::var("BOBINE_OUT").unwrap();
+    let p: Project = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let end = p.duration();
+    let s = ExportSettings { path: out.clone(), width: 160, height: 90, fps: 25.0, codec: Codec::H264, crf: 30, audio_kbps: 96, start: 0.0, end };
+    let job = export::start(p, MediaStore::new(TextRenderer::new()), s, eframe::egui::Context::default());
+    while job.status() == export::JobStatus::Running {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let export::JobStatus::Failed(e) = job.status() {
+        panic!("{e}");
+    }
+    let tools = crate::media::tools().unwrap();
+    let o = std::process::Command::new(&tools.ffprobe).args(["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "compact"]).arg(&out).output().unwrap();
+    println!("RESULT {}", String::from_utf8_lossy(&o.stdout));
+}
+
+fn color_media(p: &mut Project, rgb: [u8; 3]) -> u64 {
+    p.add_media(Media {
+        id: 0,
+        name: "c".into(),
+        path: None,
+        kind: MediaKind::Color,
+        duration: 3600.0,
+        duration_known: true,
+        width: 0,
+        height: 0,
+        has_audio: false,
+        color: [rgb[0], rgb[1], rgb[2], 255],
+    })
+}
+
+fn three_clips() -> (Project, Vec<u64>) {
+    let mut p = Project::new(Format::Landscape);
+    let mut ids = vec![];
+    for rgb in [[255, 0, 0], [0, 255, 0], [0, 0, 255]] {
+        let m = color_media(&mut p, rgb);
+        let end = p.track_end(MAIN_TRACK);
+        let mut c = p.make_clip(m, MAIN_TRACK, end).unwrap();
+        c.src_out = 4.0;
+        ids.push(p.insert_clip(c));
+    }
+    (p, ids)
+}
+
+#[test]
+fn magnetic_track_packs_and_splits() {
+    let (mut p, ids) = three_clips();
+    assert!((p.duration() - 12.0).abs() < 1e-9);
+    let right = p.split(ids[1], 6.0).expect("split");
+    assert!((p.clip(ids[1]).unwrap().end() - 6.0).abs() < 1e-9);
+    assert!((p.clip(right).unwrap().start - 6.0).abs() < 1e-9);
+    p.remove_clip(right, true);
+    assert!((p.duration() - 10.0).abs() < 1e-9, "gap closed: {}", p.duration());
+    assert!((p.clip(ids[2]).unwrap().start - 6.0).abs() < 1e-9);
+}
+
+#[test]
+fn transitions_overlap_and_blend() {
+    let (mut p, ids) = three_clips();
+    p.clip_mut(ids[1]).unwrap().transition_len = 1.0;
+    p.pack();
+    assert!((p.clip(ids[1]).unwrap().start - 3.0).abs() < 1e-9);
+    let text = TextRenderer::new();
+    let mut store = MediaStore::new(text.clone());
+    let img = render::render_frame(&p, 3.5, 64, 36, &mut store, &text);
+    let px = img.get_pixel(32, 18);
+    assert!(px[0] > 90 && px[1] > 90, "half red half green: {px:?}");
+}
+
+#[test]
+fn filters_and_titles_render() {
+    let (mut p, ids) = three_clips();
+    p.clip_mut(ids[0]).unwrap().filters.push(Filter { kind: FilterKind::Grayscale, enabled: true, value: 1.0, keyframes: vec![] });
+    let t = p.add_media(Media { id: 0, name: "t".into(), path: None, kind: MediaKind::Title, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0; 4] });
+    let mut tc = p.make_clip(t, 1, 0.0).unwrap();
+    tc.text = Some(TextStyle { text: "Bonjour".into(), size: 0.3, color: [255, 255, 0, 255], shadow: false, ..Default::default() });
+    p.insert_clip(tc);
+    let text = TextRenderer::new();
+    let mut store = MediaStore::new(text.clone());
+    let img = render::render_frame(&p, 1.0, 320, 180, &mut store, &text);
+    let gray = img.get_pixel(5, 5);
+    assert!(gray[0] == gray[1] && gray[1] == gray[2], "grayscale corner: {gray:?}");
+    assert!(img.pixels().any(|px| px[0] > 200 && px[1] > 200 && px[2] < 80), "yellow title drawn");
+}
+
+#[test]
+fn keyframes_interpolate() {
+    let mut f = Filter::new(FilterKind::Zoom);
+    f.set_keyframe(0.0, 1.0, 0.01);
+    f.set_keyframe(2.0, 2.0, 0.01);
+    assert!((f.value_at(1.0) - 1.5).abs() < 1e-6);
+}
+
+#[test]
+fn png_sequence_export_writes_frames() {
+    let (p, _) = three_clips();
+    let dir = std::env::temp_dir().join(format!("bobine-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = ExportSettings { path: dir.to_string_lossy().into_owned(), width: 64, height: 36, fps: 10.0, codec: Codec::PngSequence, crf: 20, audio_kbps: 128, start: 0.0, end: 0.5 };
+    let job = export::start(p, MediaStore::new(TextRenderer::new()), s, eframe::egui::Context::default());
+    for _ in 0..200 {
+        if job.status() != export::JobStatus::Running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(job.status() == export::JobStatus::Done);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const SAMPLE_MLT: &str = r#"<?xml version="1.0" standalone="no"?>
+<mlt LC_NUMERIC="C" version="7.0.0" title="Shotcut" producer="main_bin">
+  <profile description="HD 1080p 25 fps" width="1920" height="1080" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="16" display_aspect_den="9" frame_rate_num="25" frame_rate_den="1" colorspace="709"/>
+  <producer id="producer0" in="00:00:00.000" out="00:00:09.960">
+    <property name="length">00:00:10.000</property>
+    <property name="resource">clips/plage.mp4</property>
+    <property name="mlt_service">avformat-novalidate</property>
+  </producer>
+  <playlist id="main_bin">
+    <property name="xml_retain">1</property>
+    <entry producer="producer0" in="00:00:00.000" out="00:00:09.960"/>
+  </playlist>
+  <producer id="black" in="00:00:00.000" out="00:00:20.000">
+    <property name="length">00:00:20.040</property>
+    <property name="resource">0</property>
+    <property name="mlt_service">color</property>
+  </producer>
+  <playlist id="background">
+    <entry producer="black" in="00:00:00.000" out="00:00:20.000"/>
+  </playlist>
+  <producer id="producer1" in="00:00:00.000" out="00:00:03.960">
+    <property name="length">00:00:04.000</property>
+    <property name="resource">#ff2040a0</property>
+    <property name="mlt_service">color</property>
+  </producer>
+  <producer id="producer2" in="00:00:00.000" out="00:00:09.960">
+    <property name="length">00:00:10.000</property>
+    <property name="resource">clips/plage.mp4</property>
+    <property name="mlt_service">avformat-novalidate</property>
+  </producer>
+  <tractor id="tractor0" in="00:00:00.000" out="00:00:00.960">
+    <property name="shotcut:transition">lumaMix</property>
+    <track producer="producer1" in="00:00:03.000" out="00:00:03.960"/>
+    <track producer="producer2" in="00:00:00.000" out="00:00:00.960"/>
+    <transition id="transition0"><property name="mlt_service">luma</property></transition>
+  </tractor>
+  <playlist id="playlist0">
+    <property name="shotcut:video">1</property>
+    <property name="shotcut:name">V1</property>
+    <entry producer="producer1" in="00:00:00.000" out="00:00:02.960"/>
+    <entry producer="tractor0" in="00:00:00.000" out="00:00:00.960"/>
+    <entry producer="producer2" in="00:00:01.000" out="00:00:05.960"/>
+  </playlist>
+  <producer id="producer3" in="00:00:00.000" out="03:59:59.960">
+    <property name="length">04:00:00.000</property>
+    <property name="resource">#00000000</property>
+    <property name="mlt_service">color</property>
+    <filter id="filter0">
+      <property name="argument">Bonjour Shotcut</property>
+      <property name="mlt_service">dynamictext</property>
+      <property name="fgcolour">#ffffff00</property>
+      <property name="size">108</property>
+      <property name="valign">bottom</property>
+    </filter>
+  </producer>
+  <playlist id="playlist1">
+    <property name="shotcut:video">1</property>
+    <property name="shotcut:name">V2</property>
+    <blank length="00:00:01.000"/>
+    <entry producer="producer3" in="00:00:00.000" out="00:00:01.960"/>
+  </playlist>
+  <producer id="producer4" in="00:00:00.000" out="00:01:00.000">
+    <property name="length">1500</property>
+    <property name="resource">musique.mp3</property>
+    <property name="mlt_service">avformat-novalidate</property>
+  </producer>
+  <playlist id="playlist2">
+    <property name="shotcut:audio">1</property>
+    <property name="shotcut:name">A1</property>
+    <entry producer="producer4" in="0" out="249"/>
+  </playlist>
+  <tractor id="tractor1" title="Shotcut" in="00:00:00.000" out="00:00:08.960">
+    <property name="shotcut">1</property>
+    <track producer="background"/>
+    <track producer="playlist0"/>
+    <track producer="playlist1"/>
+    <track producer="playlist2" hide="video"/>
+    <transition id="transition1"><property name="mlt_service">mix</property></transition>
+  </tractor>
+</mlt>
+"#;
+
+#[test]
+fn imports_shotcut_mlt_project() {
+    let dir = std::env::temp_dir().join(format!("bobine-mlt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vacances.mlt");
+    std::fs::write(&path, SAMPLE_MLT).unwrap();
+    let rep = crate::mlt::import(&path).expect("import");
+    let p = rep.project;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((p.width, p.height), (1920, 1080));
+    assert!((p.fps - 25.0).abs() < 1e-9);
+    let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["V1", "V2", "Titres", "A1"]);
+    let main: Vec<&Clip> = { let mut v: Vec<&Clip> = p.clips.iter().filter(|c| c.track == MAIN_TRACK).collect(); v.sort_by(|a, b| a.start.total_cmp(&b.start)); v };
+    assert_eq!(main.len(), 2);
+    // color 3 s + 1 s transition + 5 s clip = 9 s, the two overlapping by 1 s
+    assert!((main[0].duration() - 4.0).abs() < 1e-6, "first {}", main[0].duration());
+    assert!((main[1].start - 3.0).abs() < 1e-6, "second starts {}", main[1].start);
+    assert!((main[1].transition_len - 1.0).abs() < 1e-6);
+    assert!((p.duration() - 10.0).abs() < 1e-6, "total {}", p.duration());
+    let title = p.clips.iter().find(|c| c.text.is_some()).expect("title");
+    assert_eq!(title.text.as_ref().unwrap().text, "Bonjour Shotcut");
+    assert_eq!(title.text.as_ref().unwrap().pos, TextPos::Bottom);
+    assert!((title.start - 1.0).abs() < 1e-6);
+    let music = p.clips.iter().find(|c| p.tracks[c.track].kind == TrackKind::Audio).expect("audio");
+    assert!((music.duration() - 10.0).abs() < 1e-6);
+    assert!(p.media.iter().any(|m| m.kind == MediaKind::Color && m.color == [0x20, 0x40, 0xa0, 255]));
+    assert!(rep.notes.iter().any(|n| n.contains("plage.mp4")), "missing files reported: {:?}", rep.notes);
+}
+
+/// Downloads FFmpeg into a temporary folder, then decodes and exports a real video with it.
+/// Run with: cargo test -- --ignored ffmpeg
+#[test]
+#[ignore]
+fn ffmpeg_install_decode_and_export() {
+    let dir = std::env::temp_dir().join("bobine-ffmpeg-test");
+    std::env::set_var("BOBINE_DATA_DIR", &dir);
+    let st = crate::ffmpeg_install::start(|| {});
+    loop {
+        let s = st.lock().unwrap().clone();
+        match s {
+            crate::ffmpeg_install::InstallState::Done => break,
+            crate::ffmpeg_install::InstallState::Failed(e) => panic!("install failed: {e}"),
+            _ => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    }
+    let tools = crate::media::refresh_tools().expect("ffmpeg detected");
+    assert!(tools.ffmpeg.starts_with(&*dir.to_string_lossy()));
+    // A 3 s test video with sound.
+    let clip = dir.join("test.mp4");
+    let ok = std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=25", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-pix_fmt", "yuv420p"])
+        .arg(&clip)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let m = crate::media::probe(&clip).unwrap();
+    assert!(m.duration_known && (m.duration - 3.0).abs() < 0.2 && m.has_audio, "probe {} {}", m.duration, m.has_audio);
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(m);
+    let c = p.make_clip(id, MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    let text = TextRenderer::new();
+    let mut store = MediaStore::new(text.clone());
+    let img = render::render_frame(&p, 1.0, 160, 90, &mut store, &text);
+    let distinct: std::collections::HashSet<[u8; 4]> = img.pixels().map(|p| p.0).collect();
+    assert!(distinct.len() > 20, "real video picture decoded");
+    let out = dir.join("export.mp4");
+    let s = ExportSettings { path: out.to_string_lossy().into_owned(), width: 320, height: 180, fps: 25.0, codec: Codec::H264, crf: 28, audio_kbps: 128, start: 0.0, end: 2.0 };
+    let job = export::start(p, MediaStore::new(TextRenderer::new()), s, eframe::egui::Context::default());
+    while job.status() == export::JobStatus::Running {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(job.status() == export::JobStatus::Done, "{:?}", match job.status() { export::JobStatus::Failed(e) => e, _ => String::new() });
+    let back = crate::media::probe(&out).unwrap();
+    assert!((back.duration - 2.0).abs() < 0.3 && back.has_audio, "exported {} {}", back.duration, back.has_audio);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn frame_at(app: &mut crate::app::App, ctx: &eframe::egui::Context, w: f32, h: f32, t: f64) {
+    use eframe::egui;
+    let mut input = egui::RawInput::default();
+    input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)));
+    input.time = Some(t);
+    input.focused = true;
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear();
+}
+
+#[test]
+fn survives_tiny_and_restored_window() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    for level in [crate::features::Level::Beginner, crate::features::Level::Expert] {
+        let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(level), open: None };
+        let mut app = crate::app::App::with_context(&ctx, opts);
+        let mut t = 0.0;
+        for (w, h) in [(1440.0, 880.0), (0.0, 0.0), (1.0, 1.0), (200.0, 120.0), (640.0, 400.0), (1440.0, 880.0), (0.0, 0.0), (1440.0, 880.0)] {
+            for _ in 0..3 {
+                t += 0.016;
+                frame_at(&mut app, &ctx, w, h, t);
+            }
+        }
+    }
+}
+
+/// Plays 1.5 s of a nearly silent mix through the sound output and checks the clock follows.
+/// Needs FFmpeg (installed by the app). Run with: cargo test -- --ignored preview_sound
+#[test]
+#[ignore]
+fn preview_sound_clock_follows() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-sound-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("bip.wav");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=3"])
+        .arg(&wav)
+        .status()
+        .unwrap()
+        .success());
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(crate::media::probe(&wav).unwrap());
+    let mut c = p.make_clip(id, 2, 0.0).unwrap();
+    c.volume = 0.01;
+    p.insert_clip(c);
+    let pb = crate::audio::play_project(&p, 0.5, p.duration()).expect("playback");
+    let t0 = std::time::Instant::now();
+    while pb.waiting() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let clock = pb.clock().expect("clock running");
+    let wall = t0.elapsed().as_secs_f64();
+    eprintln!("clock {clock:.3} wall {wall:.3}");
+    assert!(clock > 0.6 && clock <= wall + 0.05, "clock {clock} wall {wall}");
+    let file = crate::audio::play_file(&wav.to_string_lossy(), 2.8, None).expect("file playback");
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert!(file.finished(), "short file finished");
+    drop(pb);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Imports a real video through the window's import path; the window must keep drawing meanwhile.
+/// Needs FFmpeg. Run with: cargo test -- --ignored import_video
+#[test]
+#[ignore]
+fn import_video_in_background() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test2"));
+    let dir = std::env::temp_dir().join(format!("bobine-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let vid = dir.join("film.mp4");
+    let png = dir.join("photo.png");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=25", "-f", "lavfi", "-i", "sine", "-t", "4", "-pix_fmt", "yuv420p"])
+        .arg(&vid)
+        .status()
+        .unwrap()
+        .success());
+    image::RgbaImage::from_pixel(4000, 3000, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.import_paths(vec![vid.clone(), png.clone()]);
+    let mut t = 0.0;
+    let start = std::time::Instant::now();
+    let mut slowest = 0.0f64;
+    while start.elapsed().as_secs_f64() < 10.0 {
+        let f0 = std::time::Instant::now();
+        t += 0.016;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+        slowest = slowest.max(f0.elapsed().as_secs_f64());
+        if app.p.media.len() == 2 && app.thumbs.len() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    eprintln!("media {} thumbs {} slowest frame {:.3}s", app.p.media.len(), app.thumbs.len(), slowest);
+    assert_eq!(app.p.media.len(), 2);
+    assert_eq!(app.thumbs.len(), 2);
+    let m = app.p.media.iter().find(|m| m.kind == MediaKind::Video).unwrap();
+    assert!(m.duration_known && m.has_audio);
+    let id = m.id;
+    app.add_to_timeline(id, None);
+    for _ in 0..5 {
+        t += 0.016;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+    }
+    assert!(slowest < 0.5, "a frame took {slowest}s");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Clicks the exact middle of a file's "Voir" button, then drags a card onto the timeline.
+#[test]
+fn file_card_buttons_click_in_the_middle_and_cards_drag() {
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..5 {
+        step(&mut app, vec![]);
+    }
+    let find = |app: &crate::app::App, k: &str| app.test_rects.iter().find(|(n, _)| n.starts_with(k)).cloned().expect(k);
+    let (name, voir) = find(&app, "voir");
+    let id: u64 = name[4..].parse().unwrap();
+    let c = voir.center();
+    let btn = |pressed| egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(c)]);
+    step(&mut app, vec![btn(true)]);
+    step(&mut app, vec![btn(false)]);
+    step(&mut app, vec![]);
+    assert_eq!(app.src_media, Some(id), "middle of the Voir button must open the preview");
+
+    // Drag a card by its name area onto the video track.
+    let (_, card) = find(&app, "card");
+    let clips = app.p.clips.len();
+    let from = egui::pos2(card.right() - 20.0, card.top() + 14.0);
+    let to = egui::pos2(1100.0, 670.0);
+    let ev = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(from)]);
+    step(&mut app, vec![ev(from, true)]);
+    for i in 1..=12 {
+        let p = from + (to - from) * (i as f32 / 12.0);
+        step(&mut app, vec![egui::Event::PointerMoved(p)]);
+    }
+    step(&mut app, vec![ev(to, false)]);
+    step(&mut app, vec![]);
+    assert_eq!(app.p.clips.len(), clips + 1, "dropping a card on the timeline adds a clip");
+}
+
+/// Picture on the Vidéo track, one long sound under it on the Son track (track 2).
+fn picture_and_sound() -> (Project, Vec<u64>, u64) {
+    let (mut p, ids) = three_clips();
+    let m = color_media(&mut p, [9, 9, 9]);
+    let mut s = p.make_clip(m, 2, 0.0).unwrap();
+    s.src_out = 12.0;
+    let sid = p.insert_clip(s);
+    (p, ids, sid)
+}
+
+#[test]
+fn deleting_on_one_track_keeps_sound_in_sync() {
+    // Only the picture is removed: a black gap stays, nothing after it moves.
+    let (mut p, ids, sid) = picture_and_sound();
+    assert_eq!(p.delete_clips(&[ids[1]]), 0.0);
+    assert!((p.clip(ids[2]).unwrap().start - 8.0).abs() < 1e-9, "the rest must not move");
+    assert!((p.clip(sid).unwrap().start).abs() < 1e-9);
+    assert!((p.duration() - 12.0).abs() < 1e-9);
+    assert!(p.clips.iter().any(|c| c.track == MAIN_TRACK && p.media(c.media).map(|m| m.name == "Noir").unwrap_or(false)), "black gap");
+
+    // Same passage cut and removed on every track: the rest moves left, still in sync.
+    let (mut p, ids, sid) = picture_and_sound();
+    let s2 = p.split(sid, 4.0).unwrap();
+    let s3 = p.split(s2, 8.0).unwrap();
+    let closed = p.delete_clips(&[ids[1], s2]);
+    assert!((closed - 4.0).abs() < 1e-9, "closed {closed}");
+    assert!((p.clip(ids[2]).unwrap().start - 4.0).abs() < 1e-9);
+    assert!((p.clip(s3).unwrap().start - 4.0).abs() < 1e-9);
+    assert!((p.duration() - 8.0).abs() < 1e-9);
+
+    // A film with picture only: deleting still closes the gap as before.
+    let (mut p, ids) = three_clips();
+    assert!((p.delete_clips(&[ids[1]]) - 4.0).abs() < 1e-9);
+    assert!((p.duration() - 8.0).abs() < 1e-9);
+}
+
+#[test]
+fn settings_apply_to_every_selected_clip() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let (p, ids, sid) = picture_and_sound();
+    app.p = p;
+    app.s.all_tracks = true;
+    // "Toutes les pistes": clicking a clip of the full-length sound picks the pictures inside it.
+    app.select_clip(sid, false);
+    assert_eq!(app.selection().len(), 4);
+    // Ctrl + clic removes one.
+    app.select_clip(ids[0], true);
+    assert_eq!(app.selection().len(), 3);
+    let before = app.p.clip(sid).unwrap().clone();
+    let mut after = before.clone();
+    after.fade_in = 1.0;
+    after.fade_out = 1.5;
+    app.commit_clip(after.clone(), "test");
+    app.apply_to_others(&before, &after);
+    for id in [ids[1], ids[2]] {
+        let c = app.p.clip(id).unwrap();
+        assert_eq!((c.fade_in, c.fade_out), (1.0, 1.5));
+    }
+    assert_eq!(app.p.clip(ids[0]).unwrap().fade_in, 0.0, "not selected, untouched");
+    // Deleting all three tracks' content in 4..12 closes nothing (the sound starts at 0) but keeps sync.
+    app.delete_selected(true);
+    assert!(app.selection().is_empty());
+}
+
+#[test]
+fn copy_paste_keeps_spacing_and_tracks() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let (p, ids, sid) = picture_and_sound();
+    app.p = p;
+    app.s.all_tracks = false;
+    app.select_clip(ids[2], false);
+    app.select_clip(sid, true);
+    assert!(app.copy_selected());
+    app.t = 12.0;
+    app.paste();
+    let pasted = app.selection();
+    assert_eq!(pasted.len(), 2);
+    let sound = pasted.iter().map(|id| app.p.clip(*id).unwrap()).find(|c| c.track == 2).expect("sound pasted on the Son track");
+    let pic = pasted.iter().map(|id| app.p.clip(*id).unwrap()).find(|c| c.track == MAIN_TRACK).expect("picture pasted on the Vidéo track");
+    assert!((sound.start - 12.0).abs() < 1e-9, "sound at {}", sound.start);
+    // The magnetic Vidéo track has no holes: the picture joins the end of the film (12 s).
+    assert!((pic.start - 12.0).abs() < 1e-9, "picture at {}", pic.start);
+}
+
+/// Records one second from the microphone (Linux, ALSA). Run with: cargo test -- --ignored microphone
+#[test]
+#[ignore]
+fn microphone_records_a_wav() {
+    let path = std::env::temp_dir().join(format!("bobine-micro-{}.wav", std::process::id()));
+    let r = crate::audio::record(path.clone()).expect("microphone opens");
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    r.stop();
+    let mut result = None;
+    for _ in 0..40 {
+        if let Some(x) = r.take_result() {
+            result = Some(x);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let secs = r.seconds();
+    let out = result.expect("finished").expect("recorded");
+    let len = std::fs::metadata(&out).unwrap().len();
+    let probe = crate::media::probe(&out);
+    std::fs::remove_file(&out).ok();
+    println!("RESULT seconds={secs:.2} bytes={len} probe={:?}", probe.as_ref().map(|m| (m.kind, m.duration)));
+    assert!(secs > 0.7 && secs < 1.5);
+    assert!(len > 44 + 48_000);
+    let m = probe.expect("probe");
+    assert_eq!(m.kind, MediaKind::Audio);
+    assert!((m.duration - secs).abs() < 0.1);
+}

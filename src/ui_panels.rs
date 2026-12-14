@@ -1,0 +1,652 @@
+//! Top bar, guide, status bar, file bin, player and welcome screen.
+
+use crate::app::*;
+use crate::export::JobStatus;
+use crate::features::*;
+use crate::media;
+use crate::model::*;
+use crate::render::shorten;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
+
+pub fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(BG1).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong().size(15.0));
+        ui.add_space(2.0);
+        add(ui);
+    });
+    ui.add_space(6.0);
+}
+
+pub fn color_edit(ui: &mut egui::Ui, c: &mut [u8; 4]) -> bool {
+    let mut col = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+    let r = egui::color_picker::color_edit_button_srgba(ui, &mut col, egui::color_picker::Alpha::OnlyBlend);
+    if r.changed() {
+        *c = col.to_srgba_unmultiplied();
+        true
+    } else {
+        false
+    }
+}
+
+pub fn accent_button(text: &str, size: f32) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).strong().size(size).color(Color32::from_rgb(35, 20, 8)))
+        .fill(ACCENT)
+        .corner_radius(8)
+}
+
+impl App {
+    pub fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("🎬 Bobine").size(21.0).strong().color(ACCENT));
+            let name = format!("{}{}", self.p.name, if self.dirty { " •" } else { "" });
+            ui.label(RichText::new(name).color(WEAK)).on_hover_text(match &self.path {
+                Some(p) => format!("{}{}", p.display(), if self.dirty { "\n• modifications non enregistrées" } else { "" }),
+                None => "Projet pas encore enregistré".into(),
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            let compact = ui.ctx().content_rect().width() < 1560.0;
+            if ui.button(if compact { "📄" } else { "📄 Nouveau" }).on_hover_text("Nouveau projet").clicked() {
+                self.request(Pending::New);
+            }
+            if ui.button(if compact { "📂" } else { "📂 Ouvrir" }).on_hover_text("Ouvrir un projet enregistré (Ctrl+O)").clicked() {
+                self.request(Pending::Open);
+            }
+            if ui.button("💾 Enregistrer").on_hover_text("Enregistrer le projet (Ctrl+S)").clicked() {
+                self.save(false);
+            }
+            ui.separator();
+            let undo_tip = self.undo.last().map(|(l, _)| format!("Annuler « {l} » (Ctrl+Z)")).unwrap_or_else(|| "Rien à annuler".into());
+            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("⟲ Annuler")).on_hover_text(&undo_tip).on_disabled_hover_text(&undo_tip).clicked() {
+                self.do_undo();
+            }
+            let redo_tip = self.redo.last().map(|(l, _)| format!("Rétablir « {l} » (Ctrl+Maj+Z)")).unwrap_or_else(|| "Rien à rétablir".into());
+            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("⟳ Rétablir")).on_hover_text(&redo_tip).on_disabled_hover_text(&redo_tip).clicked() {
+                self.do_redo();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(accent_button("⬆  Exporter la vidéo", 15.5).min_size(vec2(0.0, 32.0))).on_hover_text("Créer le fichier vidéo final (Ctrl+E)").clicked() {
+                    self.open_export();
+                }
+                ui.add_space(4.0);
+                if ui.selectable_label(self.show_help, "❓ Aide").on_hover_text("Premiers pas et raccourcis clavier").clicked() {
+                    self.show_help = !self.show_help;
+                }
+                if ui.selectable_label(self.show_tools, "⚙ Outils").on_hover_text("Choisir les outils affichés, outil par outil").clicked() {
+                    self.show_tools = !self.show_tools;
+                }
+                ui.add_space(8.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for l in Level::ALL.iter().rev() {
+                        let on = self.s.level == *l;
+                        let b = egui::Button::new(RichText::new(format!("{} {}", l.icon(), l.label())).color(if on { Color32::from_rgb(12, 30, 18) } else { TEXT }).strong())
+                            .fill(if on { GREEN } else { BG2 })
+                            .corner_radius(6);
+                        if ui.add(b).on_hover_text(l.describe()).clicked() && !on {
+                            self.s.set_level(*l);
+                            self.s.save();
+                            self.toast(format!("{} Niveau {} : {}", l.icon(), l.label(), l.describe()), ToastKind::Info);
+                        }
+                    }
+                });
+                if !compact {
+                    ui.label(RichText::new("Niveau").color(WEAK));
+                }
+            });
+        });
+    }
+
+    pub fn guide(&mut self, ui: &mut egui::Ui) {
+        let m = &self.s.milestones;
+        let has_media = self.p.media.iter().any(|x| x.kind != MediaKind::Title);
+        let steps = [
+            ("Importer", has_media),
+            ("Placer sur la frise", !self.p.clips.is_empty()),
+            ("Couper, titrer, embellir", m.cuts > 0 || m.titles > 0 || m.looks > 0 || m.filters > 0),
+            ("Exporter", m.exported > 0),
+        ];
+        let current = steps.iter().position(|s| !s.1);
+        ui.horizontal(|ui| {
+            for (i, (label, done)) in steps.iter().enumerate() {
+                let is_cur = current == Some(i);
+                let (fill, fg) = if *done {
+                    (Color32::from_rgb(30, 64, 45), GREEN)
+                } else if is_cur {
+                    (ACCENT_DARK, Color32::WHITE)
+                } else {
+                    (BG1, WEAK)
+                };
+                let txt = format!("{}  {}", if *done { "✔".to_string() } else { (i + 1).to_string() }, label);
+                egui::Frame::new().fill(fill).corner_radius(12).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
+                    ui.label(RichText::new(txt).color(fg).strong());
+                });
+                if i < 3 {
+                    ui.label(RichText::new("›").color(WEAK));
+                }
+            }
+            ui.add_space(10.0);
+            let hint = match current {
+                Some(0) => "👉 Cliquez sur « 📂 Importer des fichiers » à gauche, ou glissez vos fichiers dans la fenêtre.",
+                Some(1) => "👉 Cliquez sur « ➕ Ajouter » sous un fichier, ou faites-le glisser sur la frise en bas.",
+                Some(2) => "👉 Placez la ligne rouge puis « ✂ Couper ici », ajoutez un titre ou choisissez un style à droite.",
+                Some(_) => "👉 Quand tout vous plaît, cliquez sur « ⬆ Exporter la vidéo » en haut à droite.",
+                None => "🎉 Bravo, vous connaissez l'essentiel ! D'autres outils vous attendent dans ⚙ Outils.",
+            };
+            ui.label(RichText::new(hint).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✖ Masquer le guide").on_hover_text("Vous pourrez le réafficher dans ⚙ Outils.").clicked() {
+                    self.s.show_guide = false;
+                    self.s.save();
+                }
+            });
+        });
+    }
+
+    pub fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Astuce : Espace = lecture / pause · S = couper · Suppr = supprimer · Ctrl + clic = choisir plusieurs clips · Ctrl+C / Ctrl+V = copier / coller · Ctrl+Z = annuler").small().color(WEAK));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.dirty {
+                    ui.label(RichText::new("● Modifications non enregistrées").small().color(ACCENT));
+                } else if self.path.is_some() {
+                    ui.label(RichText::new("✔ Enregistré").small().color(GREEN));
+                }
+                ui.separator();
+                if media::tools().is_some() {
+                    ui.label(RichText::new("FFmpeg ✔").small().color(GREEN)).on_hover_text("Lecture des vidéos et export MP4 disponibles.");
+                } else if let Some((txt, frac)) = self.ffmpeg_progress_text() {
+                    if let Some(f) = frac {
+                        ui.add(egui::ProgressBar::new(f).desired_width(110.0));
+                    } else {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(txt).small());
+                } else {
+                    if ui.small_button("⬇ Installer FFmpeg").on_hover_text("Télécharge et installe FFmpeg automatiquement dans votre dossier personnel.").clicked() {
+                        self.ask_ffmpeg = true;
+                    }
+                    ui.label(RichText::new("FFmpeg absent").small().color(ACCENT)).on_hover_text(
+                        "Sans FFmpeg, les vidéos s'affichent comme des vignettes et l'export produit des images PNG.\nInstallez FFmpeg puis relancez l'application pour l'aperçu vidéo et l'export MP4.",
+                    );
+                }
+                for j in self.jobs.iter().filter(|j| j.status() == JobStatus::Running) {
+                    ui.separator();
+                    ui.add(egui::ProgressBar::new(j.progress()).desired_width(120.0).show_percentage());
+                    ui.label(RichText::new(format!("Export : {}", shorten(&j.name, 24))).small());
+                }
+            });
+        });
+    }
+
+    pub fn bin(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("📁 Mes fichiers").size(18.0).strong());
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        if ui
+            .add_sized([w, 42.0], egui::Button::new(RichText::new("📂  Importer des fichiers").size(16.0).strong()).fill(BG3).stroke(Stroke::new(1.5, ACCENT)).corner_radius(8))
+            .on_hover_text("Vidéos, photos ou sons (Ctrl+I).\nVous pouvez aussi les glisser dans la fenêtre.")
+            .clicked()
+        {
+            self.import_dialog();
+        }
+        if self.busy.iter().any(|b| b == "import") {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Lecture des fichiers en cours…").color(ACCENT));
+            });
+        }
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            if self.on(Feature::Titles) && ui.button("🔤 Titre").on_hover_text("Ajoute un texte sur la vidéo, à la ligne rouge.").clicked() {
+                self.add_title();
+            }
+            if ui.button("🎨 Fond de couleur").on_hover_text("Ajoute un fond uni à la fin du montage (pratique sous un titre).").clicked() {
+                self.add_color_or_pattern(MediaKind::Color);
+            }
+            if ui.button("🎤 Micro").on_hover_text("Enregistre un son avec le micro de l'ordinateur (voix off, commentaire…) et le place sur la frise.").clicked() {
+                self.show_rec = true;
+                self.rec_error = None;
+            }
+            if self.s.level >= Level::Intermediate && ui.button("📺 Mire").on_hover_text("Ajoute des barres de couleur de test.").clicked() {
+                self.add_color_or_pattern(MediaKind::TestPattern);
+            }
+        });
+        ui.separator();
+        let items = self.sorted_media();
+        if items.is_empty() {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, 10.0, BG1);
+            p.rect_stroke(r, 10.0, Stroke::new(1.5, if resp.hovered() { ACCENT } else { BG3 }), StrokeKind::Inside);
+            p.text(r.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, "⬇", FontId::proportional(34.0), WEAK);
+            p.text(r.center() + vec2(0.0, 6.0), Align2::CENTER_CENTER, "Glissez ici vos vidéos,", FontId::proportional(14.5), TEXT);
+            p.text(r.center() + vec2(0.0, 26.0), Align2::CENTER_CENTER, "photos et sons", FontId::proportional(14.5), TEXT);
+            p.text(r.center() + vec2(0.0, 52.0), Align2::CENTER_CENTER, "ou cliquez pour les choisir", FontId::proportional(12.0), WEAK);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.import_dialog();
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} fichier(s)", items.len())).small().color(WEAK));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut sort = self.s.bin_sort;
+                egui::ComboBox::from_id_salt("bin_sort")
+                    .selected_text(sort.label())
+                    .show_ui(ui, |ui| {
+                        for k in crate::features::BinSort::ALL {
+                            ui.selectable_value(&mut sort, k, k.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Ordre des fichiers (les dates sont celles des fichiers sur l'ordinateur)");
+                if sort != self.s.bin_sort {
+                    self.s.bin_sort = sort;
+                    self.s.save();
+                }
+            });
+        });
+        const CARD: f32 = 265.0;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let gap = 6.0;
+            let width = ui.available_width();
+            let cols = (((width + gap) / (CARD + gap)).floor() as usize).max(1);
+            let card_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
+            for row in items.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for m in row {
+                        ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.set_width(card_w);
+                            self.media_card(ui, m);
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    fn media_card(&mut self, ui: &mut egui::Ui, m: &Media) {
+        let thumb = self.thumb(&ui.ctx().clone(), m.id);
+        let used = self.p.clips.iter().filter(|c| c.media == m.id).count();
+        let source_on = self.on(Feature::SourceTrim);
+        let mut add = false;
+        let mut src = false;
+        let mut remove = false;
+        let mut listen = false;
+        let mut view = false;
+        let viewable = m.kind != MediaKind::Audio || m.path.is_some();
+        let viewing = self.mode == PlayerMode::Source && self.src_media == Some(m.id);
+        let listening = self.listen.as_ref().filter(|l| l.0 == m.id).map(|l| l.1.clock().unwrap_or(0.0));
+        let mut over_button = false;
+        // The card itself senses dragging *below* its buttons, so every click on a button lands on it.
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().id_salt(("media", m.id)).sense(Sense::click_and_drag()), |ui| {
+                egui::Frame::new().fill(BG1).corner_radius(8).inner_margin(Margin::same(6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (r, tr) = ui.allocate_exact_size(vec2(88.0, 50.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(r, 4.0, Color32::from_rgb(12, 12, 14));
+                        if viewing {
+                            p.rect_stroke(r.expand(2.0), 5.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                        }
+                        if let Some(t) = &thumb {
+                            let sz = t.size_vec2();
+                            let s = (r.width() / sz.x).min(r.height() / sz.y);
+                            p.image(t.id(), Rect::from_center_size(r.center(), sz * s), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        } else {
+                            p.text(r.center(), Align2::CENTER_CENTER, m.kind.icon(), FontId::proportional(22.0), WEAK);
+                        }
+                        if viewable && tr.hovered() {
+                            p.circle_filled(r.center(), 14.0, Color32::from_black_alpha(160));
+                            p.text(r.center() + vec2(1.5, 0.0), Align2::CENTER_CENTER, "▶", FontId::proportional(15.0), Color32::WHITE);
+                        }
+                        over_button |= tr.hovered() && viewable;
+                        if viewable && tr.on_hover_text("Voir ce fichier dans l'aperçu").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            view = true;
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(shorten(&m.name, 24)).strong()).on_hover_text(m.path.clone().unwrap_or_else(|| m.name.clone()));
+                            let dur = if m.kind.infinite() {
+                                "durée libre".to_string()
+                            } else {
+                                format!("{}{}", fmt_time(m.duration), if m.duration_known { "" } else { " (estimée)" })
+                            };
+                            if let Some(pos) = listening {
+                                ui.label(RichText::new(format!("🔊 {} / {}", fmt_time(pos), fmt_time(m.duration))).small().color(ACCENT));
+                            } else {
+                                ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
+                            }
+                            ui.horizontal(|ui| {
+                                if m.kind != MediaKind::Audio {
+                                    let b = ui.small_button(if viewing { "👁 À l'écran" } else { "▶ Voir" });
+                                    #[cfg(test)]
+                                    self.test_rects.push((format!("voir{}", m.id), b.rect));
+                                    over_button |= b.hovered();
+                                    if b.on_hover_text("Voir ce fichier (avec son son) dans l'aperçu, sans le placer sur la frise").clicked() {
+                                        view = true;
+                                    }
+                                } else if m.has_audio && m.path.is_some() {
+                                    let (label, tip) = if listening.is_some() { ("⏹ Arrêter", "Arrêter l'écoute") } else { ("🔊 Écouter", "Écouter le son de ce fichier sans le placer sur la frise") };
+                                    let b = ui.small_button(label);
+                                    over_button |= b.hovered();
+                                    if b.on_hover_text(tip).clicked() {
+                                        listen = true;
+                                    }
+                                }
+                                let b = ui.small_button("➕ Ajouter");
+                                over_button |= b.hovered();
+                                if b.on_hover_text("Ajouter à la frise (à la fin du montage)").clicked() {
+                                    add = true;
+                                }
+                                if used > 0 {
+                                    ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
+                                }
+                            });
+                        });
+                    });
+                });
+            })
+            .response;
+        #[cfg(test)]
+        self.test_rects.push((format!("card{}", m.id), resp.rect));
+        if resp.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), m.id);
+        }
+        if resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(("media_drag", m.id)));
+                let painter = ui.ctx().layer_painter(layer);
+                let galley = painter.layout_no_wrap(format!("{} {}", m.kind.icon(), shorten(&m.name, 28)), FontId::proportional(14.0), Color32::WHITE);
+                let r = Rect::from_min_size(pos + vec2(14.0, 10.0), galley.size() + vec2(16.0, 10.0));
+                painter.rect_filled(r, 6.0, ACCENT.gamma_multiply(0.9));
+                painter.galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+            }
+        } else if resp.contains_pointer() && !over_button && !ui.ctx().is_being_dragged(resp.id) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        resp.context_menu(|ui| {
+            if ui.button("➕ Ajouter à la frise").clicked() {
+                add = true;
+                ui.close();
+            }
+            if source_on && ui.button("🎯 Choisir un extrait").clicked() {
+                src = true;
+                ui.close();
+            }
+            if ui.button("🗑 Retirer du projet").on_hover_text("Le fichier reste sur votre ordinateur.").clicked() {
+                remove = true;
+                ui.close();
+            }
+        });
+        ui.add_space(4.0);
+        if listen {
+            self.toggle_listen(m.id);
+        }
+        if view {
+            self.preview_media(m.id);
+        }
+        if add {
+            self.add_to_timeline(m.id, None);
+        }
+        if src {
+            self.open_source(m.id);
+        }
+        if remove {
+            if listening.is_some() {
+                self.listen = None;
+            }
+            self.checkpoint("Retirer un fichier");
+            self.p.remove_media(m.id);
+            self.forget_thumb(m.id);
+            if self.sel.and_then(|id| self.p.clip(id)).is_none() {
+                self.sel = None;
+            }
+            if self.src_media == Some(m.id) {
+                self.src_media = None;
+                self.mode = PlayerMode::Project;
+            }
+        }
+    }
+
+    pub fn player(&mut self, ui: &mut egui::Ui) {
+        let has_any = !self.p.clips.is_empty() || self.p.media.iter().any(|m| m.kind != MediaKind::Title);
+        if !has_any {
+            self.welcome(ui);
+            return;
+        }
+        if self.src_media.is_some() {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(self.mode == PlayerMode::Project, "🎬 Montage").on_hover_text("Voir le montage complet").clicked() {
+                    self.mode = PlayerMode::Project;
+                    self.playing = false;
+                }
+                let name = self.src_media.and_then(|id| self.p.media(id)).map(|m| shorten(&m.name, 30)).unwrap_or_default();
+                if ui.selectable_label(self.mode == PlayerMode::Source, format!("👁 Fichier : {name}")).on_hover_text("Le fichier choisi dans « Mes fichiers »").clicked() {
+                    self.mode = PlayerMode::Source;
+                    self.playing = false;
+                }
+            });
+        } else {
+            self.mode = PlayerMode::Project;
+        }
+        let ctx = ui.ctx().clone();
+        let tex = self.update_preview(&ctx);
+        let avail = ui.available_size();
+        let controls_h = if self.mode == PlayerMode::Source { 120.0 } else { 80.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(avail.x, (avail.y - controls_h).max(80.0)), Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 8.0, Color32::from_rgb(10, 10, 12));
+        if let Some(tex) = tex {
+            let sz = tex.size_vec2();
+            let s = ((rect.width() - 8.0) / sz.x).min((rect.height() - 8.0) / sz.y);
+            let r = Rect::from_center_size(rect.center(), sz * s);
+            painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if self.safe_guides && self.on(Feature::Scopes) {
+                let st = Stroke::new(1.0, Color32::from_white_alpha(70));
+                for k in 1..3 {
+                    let x = r.left() + r.width() * k as f32 / 3.0;
+                    let y = r.top() + r.height() * k as f32 / 3.0;
+                    painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], st);
+                    painter.line_segment([pos2(r.left(), y), pos2(r.right(), y)], st);
+                }
+                painter.rect_stroke(r.shrink2(r.size() * 0.05), 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 200, 0, 120)), StrokeKind::Inside);
+            }
+            if resp.hovered() && !self.playing {
+                painter.circle_filled(rect.center(), 34.0, Color32::from_black_alpha(140));
+                painter.text(rect.center() + vec2(3.0, 0.0), Align2::CENTER_CENTER, "▶", FontId::proportional(32.0), Color32::WHITE);
+            }
+        }
+        if self.mode == PlayerMode::Project && self.p.clips.is_empty() {
+            painter.text(rect.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "Placez un fichier sur la frise pour le voir ici", FontId::proportional(15.0), WEAK);
+        }
+        if resp.on_hover_text("Cliquez pour lire / mettre en pause (Espace)").clicked() {
+            self.toggle_play();
+        }
+        ui.add_space(6.0);
+        self.scrub_bar(ui);
+        ui.add_space(4.0);
+        self.transport(ui);
+    }
+
+    fn scrub_bar(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click_and_drag());
+        let total = self.total_time().max(0.001);
+        let p = ui.painter();
+        let bar = Rect::from_min_max(pos2(r.left(), r.center().y - 3.0), pos2(r.right(), r.center().y + 3.0));
+        p.rect_filled(bar, 3.0, BG2);
+        let tx = r.left() + (self.cur_time() / total) as f32 * r.width();
+        if self.mode == PlayerMode::Source {
+            let ix = r.left() + (self.src_in / total) as f32 * r.width();
+            let ox = r.left() + (self.src_out.unwrap_or(total) / total) as f32 * r.width();
+            p.rect_filled(Rect::from_min_max(pos2(ix, bar.top() - 3.0), pos2(ox, bar.bottom() + 3.0)), 3.0, BLUE.gamma_multiply(0.6));
+        } else {
+            p.rect_filled(Rect::from_min_max(bar.min, pos2(tx, bar.max.y)), 3.0, ACCENT);
+            for m in &self.p.markers {
+                let x = r.left() + (m.time / total) as f32 * r.width();
+                p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2.0, ACCENT.gamma_multiply(0.7)));
+            }
+        }
+        p.circle_filled(pos2(tx, r.center().y), if resp.hovered() || resp.dragged() { 8.0 } else { 6.5 }, Color32::WHITE);
+        if resp.clicked() || resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                self.seek(((pos.x - r.left()) / r.width()) as f64 * total);
+            }
+        }
+    }
+
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        let tc = self.on(Feature::Timecode);
+        let fr = self.p.frame();
+        ui.horizontal(|ui| {
+            let now = self.cur_time();
+            let total = self.total_time();
+            let full = ui.available_width();
+            let left = ui.cursor().left();
+            let txt = if tc { format!("{} / {}", fmt_timecode(now, self.p.fps), fmt_timecode(total, self.p.fps)) } else { format!("{} / {}", fmt_time(now), fmt_time(total)) };
+            ui.label(RichText::new(txt).monospace().size(14.0).color(TEXT));
+            let used = ui.cursor().left() - left;
+            let group = if tc { 450.0 } else { 350.0 };
+            ui.add_space(((full - group) * 0.5 - used).max(8.0));
+            let big = |t: &str| egui::Button::new(RichText::new(t.to_string()).size(18.0)).min_size(vec2(40.0, 34.0));
+            if ui.add(big("⏮")).on_hover_text("Aller au début (Début)").clicked() {
+                self.seek(0.0);
+            }
+            if ui.add(big("⏪")).on_hover_text("Point de coupe précédent (flèche haut)").clicked() {
+                if self.mode == PlayerMode::Project {
+                    self.jump_edit(false);
+                } else {
+                    self.seek(now - 1.0);
+                }
+            }
+            if tc && ui.add(big("◀|")).on_hover_text("Image précédente ( , )").clicked() {
+                self.seek(now - fr);
+            }
+            let play = egui::Button::new(RichText::new(if self.playing { "⏸" } else { "▶" }).size(22.0).color(Color32::from_rgb(35, 20, 8)))
+                .fill(ACCENT)
+                .corner_radius(20)
+                .min_size(vec2(60.0, 38.0));
+            if ui.add(play).on_hover_text("Lecture / pause (Espace)").clicked() {
+                self.toggle_play();
+            }
+            if tc && ui.add(big("|▶")).on_hover_text("Image suivante ( . )").clicked() {
+                self.seek(now + fr);
+            }
+            if ui.add(big("⏩")).on_hover_text("Point de coupe suivant (flèche bas)").clicked() {
+                if self.mode == PlayerMode::Project {
+                    self.jump_edit(true);
+                } else {
+                    self.seek(now + 1.0);
+                }
+            }
+            if ui.add(big("⏭")).on_hover_text("Aller à la fin (Fin)").clicked() {
+                self.seek(total);
+            }
+            ui.toggle_value(&mut self.loop_play, RichText::new("🔁").size(16.0)).on_hover_text("Lire en boucle");
+            let room = ui.available_width();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.on(Feature::Scopes) && room > 110.0 {
+                    ui.toggle_value(&mut self.safe_guides, "⊞ Repères").on_hover_text("Affiche une grille des tiers et la zone de sécurité.");
+                }
+                if room > 220.0 || (!self.on(Feature::Scopes) && room > 100.0) {
+                    ui.label(RichText::new(self.p.format.label()).small().color(WEAK)).on_hover_text("Forme de la vidéo (modifiable à droite quand aucun clip n'est choisi)");
+                }
+            });
+        });
+        if self.mode == PlayerMode::Source && !self.on(Feature::SourceTrim) {
+            ui.horizontal(|ui| {
+                if ui.add(accent_button("➕ Ajouter à la frise", 14.0)).on_hover_text("Place tout le fichier à la fin du montage").clicked() {
+                    self.add_source_selection();
+                }
+                if ui.button("⟲ Revenir au montage").clicked() {
+                    self.mode = PlayerMode::Project;
+                    self.playing = false;
+                }
+            });
+        }
+        if self.mode == PlayerMode::Source && self.on(Feature::SourceTrim) {
+            ui.horizontal(|ui| {
+                let total = self.total_time();
+                if ui.button("📌 Début ici (I)").on_hover_text("L'extrait commencera à cet instant.").clicked() {
+                    self.src_in = self.src_t;
+                }
+                if ui.button("📌 Fin ici (O)").on_hover_text("L'extrait s'arrêtera à cet instant.").clicked() {
+                    self.src_out = Some(self.src_t);
+                }
+                let out = self.src_out.unwrap_or(total);
+                ui.label(RichText::new(format!("Extrait : {} – {} ({})", fmt_time(self.src_in), fmt_time(out), fmt_time((out - self.src_in).max(0.0)))).color(WEAK));
+                if ui.add(accent_button("➕ Ajouter l'extrait à la frise", 14.0)).clicked() {
+                    self.add_source_selection();
+                }
+            });
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.06).clamp(8.0, 40.0));
+                ui.label(RichText::new("Bienvenue 👋").size(30.0).strong());
+                ui.label(RichText::new("Créez votre vidéo en quatre étapes : importer, placer, couper, exporter.").size(16.0).color(WEAK));
+                ui.add_space(18.0);
+                ui.label(RichText::new("1. Choisissez la forme de votre vidéo").strong().size(16.0));
+                ui.add_space(6.0);
+                let card = vec2(128.0, 118.0);
+                let total = card.x * 4.0 + 3.0 * 10.0;
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                    for f in Format::ALL {
+                        let (r, resp) = ui.allocate_exact_size(card, Sense::click());
+                        let on = self.p.format == f;
+                        let p = ui.painter();
+                        p.rect_filled(r, 10.0, if on { Color32::from_rgb(60, 42, 28) } else if resp.hovered() { BG2 } else { BG1 });
+                        p.rect_stroke(r, 10.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { ACCENT } else { BG3 }), StrokeKind::Inside);
+                        let (w, h) = f.size();
+                        let s = 46.0 / w.max(h) as f32;
+                        let ir = Rect::from_center_size(pos2(r.center().x, r.top() + 36.0), vec2(w as f32 * s, h as f32 * s));
+                        p.rect_stroke(ir, 3.0, Stroke::new(2.0, if on { ACCENT } else { TEXT }), StrokeKind::Inside);
+                        p.text(pos2(r.center().x, r.top() + 74.0), Align2::CENTER_CENTER, f.label(), FontId::proportional(13.5), TEXT);
+                        p.text(pos2(r.center().x, r.top() + 94.0), Align2::CENTER_CENTER, shorten(f.hint(), 22), FontId::proportional(10.5), WEAK);
+                        if resp.on_hover_text(f.hint()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.start_project(f);
+                        }
+                        ui.add_space(10.0 - ui.spacing().item_spacing.x);
+                    }
+                });
+                ui.add_space(20.0);
+                ui.label(RichText::new("2. Ajoutez vos fichiers").strong().size(16.0));
+                ui.add_space(6.0);
+                if ui.add(accent_button("📂  Importer mes vidéos, photos et sons", 16.5).min_size(vec2(360.0, 48.0))).clicked() {
+                    self.import_dialog();
+                }
+                ui.label(RichText::new("…ou glissez-les directement dans cette fenêtre").color(WEAK));
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - 380.0) * 0.5).max(0.0));
+                    if ui.add(egui::Button::new("✨ Essayer avec un exemple").min_size(vec2(185.0, 34.0))).on_hover_text("Ouvre un petit montage déjà prêt pour découvrir l'outil.").clicked() {
+                        self.build_demo();
+                    }
+                    if ui.add(egui::Button::new("📁 Ouvrir un projet").min_size(vec2(185.0, 34.0))).clicked() {
+                        self.request(Pending::Open);
+                    }
+                });
+                let recent: Vec<String> = self.s.recent.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
+                if !recent.is_empty() {
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Projets récents").strong().color(WEAK));
+                    for r in recent {
+                        let name = std::path::Path::new(&r).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        if ui.link(format!("📄 {name}")).on_hover_text(&r).clicked() {
+                            self.open_path(r.into());
+                        }
+                    }
+                }
+            });
+        });
+    }
+}
