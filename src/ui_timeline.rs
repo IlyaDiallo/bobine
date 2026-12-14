@@ -24,6 +24,7 @@ fn clip_color(kind: MediaKind, media_color: [u8; 4]) -> Color32 {
         MediaKind::Title => Color32::from_rgb(126, 76, 178),
         MediaKind::Audio => Color32::from_rgb(46, 140, 86),
         MediaKind::TestPattern => Color32::from_rgb(90, 96, 110),
+        MediaKind::Animation => Color32::from_rgb(170, 110, 40),
         MediaKind::Color => {
             let c = media_color;
             Color32::from_rgb(c[0], c[1], c[2])
@@ -526,7 +527,7 @@ impl App {
             pc.rect_filled(cr, 5.0, base.gamma_multiply(0.75));
             // Filmstrip of thumbnails.
             if let Some(tex) = self.thumbs.get(&m.id) {
-                if matches!(m.kind, MediaKind::Video | MediaKind::Image | MediaKind::TestPattern) && cr.height() > 30.0 {
+                if matches!(m.kind, MediaKind::Video | MediaKind::Image | MediaKind::TestPattern | MediaKind::Animation) && cr.height() > 30.0 {
                     let th = cr.height() - 18.0;
                     let tw = th * 16.0 / 9.0;
                     let mut x = cr.left();

@@ -10,6 +10,8 @@ pub enum MediaKind {
     Color,
     Title,
     TestPattern,
+    /// A vector animation (Glaxnimate ".rawr"), drawn by Bobine itself; it loops.
+    Animation,
 }
 
 impl MediaKind {
@@ -21,6 +23,7 @@ impl MediaKind {
             MediaKind::Color => "🎨",
             MediaKind::Title => "🔤",
             MediaKind::TestPattern => "📺",
+            MediaKind::Animation => "✨",
         }
     }
     pub fn label(self) -> &'static str {
@@ -31,13 +34,14 @@ impl MediaKind {
             MediaKind::Color => "Couleur",
             MediaKind::Title => "Titre",
             MediaKind::TestPattern => "Mire",
+            MediaKind::Animation => "Animation",
         }
     }
     /// Media that can be stretched to any length.
     pub fn infinite(self) -> bool {
         matches!(
             self,
-            MediaKind::Image | MediaKind::Color | MediaKind::Title | MediaKind::TestPattern
+            MediaKind::Image | MediaKind::Color | MediaKind::Title | MediaKind::TestPattern | MediaKind::Animation
         )
     }
     pub fn is_visual(self) -> bool {
@@ -477,7 +481,7 @@ impl Project {
 
     pub fn make_clip(&mut self, media_id: u64, track: usize, start: f64) -> Option<Clip> {
         let m = self.media(media_id)?.clone();
-        let len = if m.kind.infinite() { 5.0 } else { m.duration };
+        let len = if m.kind.infinite() && m.kind != MediaKind::Animation { 5.0 } else { m.duration };
         let id = self.new_id();
         Some(Clip {
             id,

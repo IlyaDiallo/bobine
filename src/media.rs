@@ -66,6 +66,8 @@ pub fn kind_for_path(path: &Path) -> Option<MediaKind> {
         Some(MediaKind::Video)
     } else if AUDIO_EXT.contains(&e.as_str()) {
         Some(MediaKind::Audio)
+    } else if e == "rawr" {
+        Some(MediaKind::Animation)
     } else {
         None
     }
@@ -77,7 +79,7 @@ const AUDIO_EXT: [&str; 9] = ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus",
 
 pub fn is_supported(path: &Path) -> bool {
     let e = ext(path);
-    IMAGE_EXT.contains(&e.as_str()) || VIDEO_EXT.contains(&e.as_str()) || AUDIO_EXT.contains(&e.as_str())
+    IMAGE_EXT.contains(&e.as_str()) || VIDEO_EXT.contains(&e.as_str()) || AUDIO_EXT.contains(&e.as_str()) || e == "rawr"
 }
 
 fn ext(path: &Path) -> String {
@@ -112,6 +114,15 @@ pub fn probe(path: &Path) -> Result<Media, String> {
         m.duration_known = true;
         return Ok(m);
     }
+    if e == "rawr" {
+        let a = crate::anim::Animation::load(path)?;
+        m.kind = MediaKind::Animation;
+        m.width = a.width as u32;
+        m.height = a.height as u32;
+        m.duration = a.duration();
+        m.duration_known = true;
+        return Ok(m);
+    }
     if AUDIO_EXT.contains(&e.as_str()) {
         m.kind = MediaKind::Audio;
         m.has_audio = true;
@@ -128,6 +139,12 @@ pub fn probe(path: &Path) -> Result<Media, String> {
         m.width = info.1;
         m.height = info.2;
         m.has_audio = info.3;
+        // The extension can lie (e.g. ".mpeg" files holding only MP3 sound): trust the content.
+        if m.kind == MediaKind::Video && info.1 == 0 && info.3 {
+            m.kind = MediaKind::Audio;
+        } else if m.kind == MediaKind::Audio && info.1 > 0 && !AUDIO_EXT.contains(&e.as_str()) {
+            m.kind = MediaKind::Video;
+        }
         return Ok(m);
     }
     if matches!(e.as_str(), "mp4" | "mov" | "m4v" | "m4a" | "3gp") {
@@ -164,7 +181,8 @@ fn ffprobe(path: &Path) -> Option<(f64, u32, u32, bool)> {
     let mut audio = false;
     for s in v["streams"].as_array()? {
         match s["codec_type"].as_str() {
-            Some("video") if w == 0 => {
+            // Cover pictures inside sound files are not a video.
+            Some("video") if w == 0 && s["disposition"]["attached_pic"].as_i64() != Some(1) => {
                 w = s["width"].as_u64().unwrap_or(0) as u32;
                 h = s["height"].as_u64().unwrap_or(0) as u32;
             }
@@ -366,6 +384,8 @@ pub struct MediaStore {
     patterns: HashMap<(u32, u32), Arc<RgbaImage>>,
     decoders: HashMap<u64, Decoder>,
     used: HashSet<u64>,
+    pub anims: HashMap<u64, Arc<crate::anim::Animation>>,
+    anim_frames: HashMap<(u64, u32, u32), (i64, Arc<RgbaImage>)>,
     pub text: TextRenderer,
     pub fps: f64,
 }
@@ -378,6 +398,8 @@ impl MediaStore {
             patterns: HashMap::new(),
             decoders: HashMap::new(),
             used: HashSet::new(),
+            anims: HashMap::new(),
+            anim_frames: HashMap::new(),
             text,
             fps: 25.0,
         }
@@ -387,6 +409,7 @@ impl MediaStore {
     pub fn fork(&self) -> Self {
         let mut s = MediaStore::new(self.text.clone());
         s.images = self.images.clone();
+        s.anims = self.anims.clone();
         s.fps = self.fps;
         s
     }
@@ -433,6 +456,7 @@ impl MediaStore {
             }
             MediaKind::TestPattern => Some(render::test_pattern(w, h)),
             MediaKind::Color => Some(RgbaImage::from_pixel(w, h, image::Rgba(m.color))),
+            MediaKind::Animation => thumbnail_of(m, &self.text),
             _ => None,
         }
     }
@@ -444,6 +468,23 @@ impl FrameSource for MediaStore {
             MediaKind::Image => {
                 self.ensure_loaded(media);
                 self.images.get(&media.id).cloned()
+            }
+            MediaKind::Animation => {
+                if !self.anims.contains_key(&media.id) {
+                    let a = crate::anim::Animation::load(Path::new(media.path.as_deref()?)).ok()?;
+                    self.anims.insert(media.id, Arc::new(a));
+                }
+                let a = self.anims.get(&media.id)?.clone();
+                let n = (src_t * a.fps).floor() as i64;
+                let key = (media.id, w, h);
+                if let Some((k, img)) = self.anim_frames.get(&key) {
+                    if *k == n {
+                        return Some(img.clone());
+                    }
+                }
+                let img = Arc::new(a.render(n as f64 / a.fps, w, h));
+                self.anim_frames.insert(key, (n, img.clone()));
+                Some(img)
             }
             MediaKind::TestPattern => Some(
                 self.patterns
@@ -511,6 +552,10 @@ pub fn thumbnail_of(m: &Media, text: &TextRenderer) -> Option<RgbaImage> {
                 }
             }
             Some(render::video_placeholder(m, w, h, text))
+        }
+        MediaKind::Animation => {
+            let a = crate::anim::Animation::load(Path::new(m.path.as_deref()?)).ok()?;
+            Some(a.render(a.duration() * 0.5, w, h))
         }
         _ => None,
     }

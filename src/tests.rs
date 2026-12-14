@@ -600,3 +600,60 @@ fn microphone_records_a_wav() {
     assert_eq!(m.kind, MediaKind::Audio);
     assert!((m.duration - secs).abs() < 0.1);
 }
+
+/// Imports a real Shotcut project and draws a frame where an animation shows.
+/// Run with: BOBINE_MLT=/path/project.mlt BOBINE_OUT=/path/frame.png cargo test -- --ignored real_mlt --nocapture
+#[test]
+#[ignore]
+fn real_mlt_project_kinds_and_animation() {
+    let path = std::env::var("BOBINE_MLT").expect("BOBINE_MLT");
+    let r = crate::mlt::import(std::path::Path::new(&path)).expect("import");
+    let p = &r.project;
+    for n in &r.notes {
+        println!("NOTE {n}");
+    }
+    for m in &p.media {
+        let uses: Vec<String> = p.clips.iter().filter(|c| c.media == m.id).map(|c| format!("{}@{:.2}", p.tracks[c.track].name, c.start)).collect();
+        println!("MEDIA {:?} {} {:.2}s audio={} -> {}", m.kind, m.name, m.duration, m.has_audio, uses.join(", "));
+    }
+    let anim = p.clips.iter().find(|c| p.media(c.media).map(|m| m.kind == MediaKind::Animation).unwrap_or(false)).expect("an animation clip");
+    let t = anim.start + anim.duration() * 0.5;
+    let mut store = crate::media::MediaStore::new(crate::render::TextRenderer::new());
+    let text = crate::render::TextRenderer::new();
+    let started = std::time::Instant::now();
+    let img = crate::render::render_frame(p, t, 960, 540, &mut store, &text);
+    println!("FRAME at {t:.2}s in {:?}", started.elapsed());
+    for k in 0..5 {
+        let t0 = std::time::Instant::now();
+        let _ = crate::render::render_frame(p, anim.start + 0.1 + k as f64 * 0.04, 960, 540, &mut store, &text);
+        println!("next frame {:?}", t0.elapsed());
+    }
+    if let Ok(out) = std::env::var("BOBINE_OUT") {
+        img.save(out).unwrap();
+    }
+    assert!(p.media.iter().filter(|m| m.name.ends_with(".mpeg")).all(|m| m.kind == MediaKind::Audio), "mpeg files hold sound only");
+}
+
+#[test]
+fn glaxnimate_animation_draws_and_moves() {
+    // A red square moving from left to right over 1 s (60 frames), on a transparent 200×100 canvas.
+    let json = r##"{"assets":{"__type__":"Assets","colors":{"values":[]},"compositions":{"values":[{"__type__":"Composition",
+        "animation":{"first_frame":0,"last_frame":60},"fps":60,"width":200,"height":100,"shapes":[
+        {"__type__":"Layer","animation":{"first_frame":0,"last_frame":60},"opacity":{"value":1},"render":true,"shapes":[
+          {"__type__":"Fill","color":{"value":"#ff0000"},"opacity":{"value":1}},
+          {"__type__":"Rect","position":{"keyframes":[{"time":0,"value":{"x":20,"y":50}},{"time":60,"value":{"x":180,"y":50}}]},
+           "size":{"value":{"width":20,"height":20}},"rounded":{"value":0}}],
+          "transform":{"anchor_point":{"value":{"x":0,"y":0}},"position":{"value":{"x":0,"y":0}},"rotation":{"value":0},"scale":{"value":{"x":1,"y":1}}}}]}]}}}"##;
+    let path = std::env::temp_dir().join(format!("bobine-anim-{}.rawr", std::process::id()));
+    std::fs::write(&path, json).unwrap();
+    let m = crate::media::probe(&path).expect("probe");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(m.kind, MediaKind::Animation);
+    assert!((m.duration - 1.0).abs() < 1e-9);
+    let a = crate::anim::Animation::from_json(json).unwrap();
+    let start = a.render(0.0, 200, 100);
+    let mid = a.render(0.5, 200, 100);
+    assert_eq!(start.get_pixel(20, 50).0, [255, 0, 0, 255]);
+    assert_eq!(start.get_pixel(100, 50).0[3], 0, "transparent elsewhere");
+    assert_eq!(mid.get_pixel(100, 50).0, [255, 0, 0, 255], "moved to the middle at 0.5 s");
+}

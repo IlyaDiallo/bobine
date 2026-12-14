@@ -381,7 +381,7 @@ impl App {
     // ---------- media ----------
 
     pub fn import_dialog(&mut self) {
-        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"];
+        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "rawr"];
         let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
         let upper_refs: Vec<&str> = upper.iter().map(|s| s.as_str()).collect();
         exts.extend(upper_refs);
@@ -526,7 +526,7 @@ impl App {
         }
         self.thumb_tried.insert(id);
         let m = self.p.media(id)?.clone();
-        if matches!(m.kind, MediaKind::Video | MediaKind::Image) {
+        if matches!(m.kind, MediaKind::Video | MediaKind::Image | MediaKind::Animation) {
             // Reading a video or a large photo can take a while: do it in the background.
             if self.busy.iter().filter(|b| b.starts_with("thumb")).count() >= 2 {
                 self.thumb_tried.remove(&id);
@@ -694,6 +694,7 @@ impl App {
                                     m.width = fresh.width;
                                     m.height = fresh.height;
                                     m.has_audio = fresh.has_audio;
+                                    m.kind = fresh.kind;
                                 }
                             }
                         }
