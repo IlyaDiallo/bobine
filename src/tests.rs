@@ -661,6 +661,11 @@ fn glaxnimate_animation_draws_and_moves() {
 /// Dragging the files panel edge far right, or the timeline edge far up, must not hide the player.
 #[test]
 fn panels_cannot_swallow_the_player() {
+    check_panels(1440.0, 854.0, 0);
+    check_panels(2560.0, 1440.0, 9);
+}
+
+fn check_panels(sw: f32, sh: f32, extra_files: usize) {
     use eframe::egui;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = egui::Context::default();
@@ -670,7 +675,7 @@ fn panels_cannot_swallow_the_player() {
     let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
         t += 0.016;
         let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(sw, sh)));
         input.time = Some(t);
         input.focused = true;
         input.events = events;
@@ -679,6 +684,12 @@ fn panels_cannot_swallow_the_player() {
         out.textures_delta.clear();
     };
     let player = |app: &crate::app::App| app.test_rects.iter().find(|(n, _)| n == "player").map(|r| r.1).expect("player drawn");
+    for n in 0..extra_files {
+        let m = color_media(&mut app.p, [(n * 20) as u8, 90, 160]);
+        if let Some(x) = app.p.media.iter_mut().find(|x| x.id == m) {
+            x.name = format!("Fichier numéro {n} avec un nom assez long.mp4");
+        }
+    }
     for _ in 0..5 {
         step(&mut app, vec![]);
     }
@@ -697,10 +708,24 @@ fn panels_cannot_swallow_the_player() {
     };
     // Edge between the files panel and the player.
     let edge = egui::pos2(before.left() - 10.0, before.center().y); // the player sits inside a 10 px margin
-    drag(&mut app, edge, egui::pos2(1435.0, edge.y));
+    drag(&mut app, edge, egui::pos2(sw - 5.0, edge.y));
     let after = player(&app);
     assert!(after.left() > before.left() + 50.0, "the files panel did widen ({} -> {})", before.left(), after.left());
     assert!(after.width() >= 400.0, "player keeps its room: {}", after.width());
+    let cards: Vec<egui::Rect> = app.test_rects.iter().filter(|(n, _)| n.starts_with("card")).map(|r| r.1).collect();
+    assert!(!cards.is_empty());
+    for c in &cards {
+        assert!(c.right() <= after.left() - 10.0, "a file card ({}) goes past the files panel (player at {})", c.right(), after.left());
+    }
+    let cols = cards.iter().filter(|c| (c.top() - cards[0].top()).abs() < 1.0).count();
+    assert!(cols >= 2, "several columns when wide: {cols}");
+    // And it shrinks back.
+    let wide = after;
+    let edge = egui::pos2(wide.left() - 10.0, wide.center().y);
+    drag(&mut app, edge, egui::pos2(250.0, edge.y));
+    let narrow = player(&app);
+    assert!(narrow.left() < 300.0, "the files panel shrinks back: player now at {}", narrow.left());
+    let after = narrow;
     // Edge between the player and the timeline.
     let edge = egui::pos2(after.center().x, after.bottom() + 10.0);
     drag(&mut app, edge, egui::pos2(edge.x, 5.0));

@@ -229,9 +229,9 @@ impl App {
             }
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{} fichier(s)", items.len())).small().color(WEAK));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            {
                 let mut sort = self.s.bin_sort;
                 egui::ComboBox::from_id_salt("bin_sort")
                     .selected_text(sort.label())
@@ -246,7 +246,7 @@ impl App {
                     self.s.bin_sort = sort;
                     self.s.save();
                 }
-            });
+            }
         });
         const CARD: f32 = 265.0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -254,16 +254,18 @@ impl App {
             let width = ui.available_width();
             let cols = (((width + gap) / (CARD + gap)).floor() as usize).max(1);
             let card_w = (width - gap * (cols as f32 - 1.0)) / cols as f32;
+            // Each card gets exactly its slot: it can never push the panel wider.
             for row in items.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for m in row {
-                        ui.allocate_ui_with_layout(vec2(card_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.set_width(card_w);
-                            self.media_card(ui, m);
-                        });
-                    }
-                });
+                let origin = ui.cursor().min;
+                let mut row_h: f32 = 0.0;
+                for (k, m) in row.iter().enumerate() {
+                    let slot = Rect::from_min_size(pos2(origin.x + k as f32 * (card_w + gap), origin.y), vec2(card_w, 10_000.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::top_down(egui::Align::Min)));
+                    child.set_clip_rect(slot.intersect(ui.clip_rect()));
+                    self.media_card(&mut child, m);
+                    row_h = row_h.max(child.min_rect().height());
+                }
+                ui.advance_cursor_after_rect(Rect::from_min_size(origin, vec2(width, row_h)));
             }
         });
     }
@@ -309,7 +311,7 @@ impl App {
                             view = true;
                         }
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(shorten(&m.name, 24)).strong()).on_hover_text(m.path.clone().unwrap_or_else(|| m.name.clone()));
+                            ui.add(egui::Label::new(RichText::new(&m.name).strong()).truncate()).on_hover_text(m.path.clone().unwrap_or_else(|| m.name.clone()));
                             let dur = if m.kind.infinite() {
                                 "durée libre".to_string()
                             } else {
@@ -320,33 +322,34 @@ impl App {
                             } else {
                                 ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
                             }
-                            ui.horizontal(|ui| {
-                                if m.kind != MediaKind::Audio {
-                                    let b = ui.small_button(if viewing { "👁 À l'écran" } else { "▶ Voir" });
-                                    #[cfg(test)]
-                                    self.test_rects.push((format!("voir{}", m.id), b.rect));
-                                    over_button |= b.hovered();
-                                    if b.on_hover_text("Voir ce fichier (avec son son) dans l'aperçu, sans le placer sur la frise").clicked() {
-                                        view = true;
-                                    }
-                                } else if m.has_audio && m.path.is_some() {
-                                    let (label, tip) = if listening.is_some() { ("⏹ Arrêter", "Arrêter l'écoute") } else { ("🔊 Écouter", "Écouter le son de ce fichier sans le placer sur la frise") };
-                                    let b = ui.small_button(label);
-                                    over_button |= b.hovered();
-                                    if b.on_hover_text(tip).clicked() {
-                                        listen = true;
-                                    }
-                                }
-                                let b = ui.small_button("➕ Ajouter");
-                                over_button |= b.hovered();
-                                if b.on_hover_text("Ajouter à la frise (à la fin du montage)").clicked() {
-                                    add = true;
-                                }
-                                if used > 0 {
-                                    ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
-                                }
-                            });
                         });
+                    });
+                    // Buttons on their own row, across the whole card.
+                    ui.horizontal_wrapped(|ui| {
+                        if m.kind != MediaKind::Audio {
+                            let b = ui.small_button(if viewing { "👁 À l'écran" } else { "▶ Voir" });
+                            #[cfg(test)]
+                            self.test_rects.push((format!("voir{}", m.id), b.rect));
+                            over_button |= b.hovered();
+                            if b.on_hover_text("Voir ce fichier (avec son son) dans l'aperçu, sans le placer sur la frise").clicked() {
+                                view = true;
+                            }
+                        } else if m.has_audio && m.path.is_some() {
+                            let (label, tip) = if listening.is_some() { ("⏹ Arrêter", "Arrêter l'écoute") } else { ("🔊 Écouter", "Écouter le son de ce fichier sans le placer sur la frise") };
+                            let b = ui.small_button(label);
+                            over_button |= b.hovered();
+                            if b.on_hover_text(tip).clicked() {
+                                listen = true;
+                            }
+                        }
+                        let b = ui.small_button("➕ Ajouter");
+                        over_button |= b.hovered();
+                        if b.on_hover_text("Ajouter à la frise (à la fin du montage)").clicked() {
+                            add = true;
+                        }
+                        if used > 0 {
+                            ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
+                        }
                     });
                 });
             })
