@@ -657,3 +657,53 @@ fn glaxnimate_animation_draws_and_moves() {
     assert_eq!(start.get_pixel(100, 50).0[3], 0, "transparent elsewhere");
     assert_eq!(mid.get_pixel(100, 50).0, [255, 0, 0, 255], "moved to the middle at 0.5 s");
 }
+
+/// Dragging the files panel edge far right, or the timeline edge far up, must not hide the player.
+#[test]
+fn panels_cannot_swallow_the_player() {
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    let player = |app: &crate::app::App| app.test_rects.iter().find(|(n, _)| n == "player").map(|r| r.1).expect("player drawn");
+    for _ in 0..5 {
+        step(&mut app, vec![]);
+    }
+    let before = player(&app);
+    let btn = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut drag = |app: &mut crate::app::App, from: egui::Pos2, to: egui::Pos2| {
+        step(app, vec![egui::Event::PointerMoved(from)]);
+        step(app, vec![btn(from, true)]);
+        for i in 1..=10 {
+            step(app, vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 10.0))]);
+        }
+        step(app, vec![btn(to, false)]);
+        for _ in 0..3 {
+            step(app, vec![]);
+        }
+    };
+    // Edge between the files panel and the player.
+    let edge = egui::pos2(before.left() - 10.0, before.center().y); // the player sits inside a 10 px margin
+    drag(&mut app, edge, egui::pos2(1435.0, edge.y));
+    let after = player(&app);
+    assert!(after.left() > before.left() + 50.0, "the files panel did widen ({} -> {})", before.left(), after.left());
+    assert!(after.width() >= 400.0, "player keeps its room: {}", after.width());
+    // Edge between the player and the timeline.
+    let edge = egui::pos2(after.center().x, after.bottom() + 10.0);
+    drag(&mut app, edge, egui::pos2(edge.x, 5.0));
+    let after = player(&app);
+    assert!(after.height() >= 270.0, "player keeps its height: {}", after.height());
+}

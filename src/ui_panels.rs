@@ -414,6 +414,8 @@ impl App {
     }
 
     pub fn player(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        self.test_rects.push(("player".into(), ui.max_rect()));
         let has_any = !self.p.clips.is_empty() || self.p.media.iter().any(|m| m.kind != MediaKind::Title);
         if !has_any {
             self.welcome(ui);

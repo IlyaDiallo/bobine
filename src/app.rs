@@ -113,6 +113,8 @@ pub struct App {
     pub sel: Option<u64>,
     /// Other selected clips (besides `sel`, the one shown in the settings panel).
     pub sel_more: Vec<u64>,
+    /// Width of the right panel at the last frame (to keep room for the player).
+    pub right_w: f32,
     pub pps: f32,
     pub scroll: f64,
     pub drag: Option<Drag>,
@@ -211,6 +213,7 @@ impl App {
             src_out: None,
             sel: None,
             sel_more: Vec::new(),
+            right_w: 340.0,
             pps: 60.0,
             scroll: 0.0,
             drag: None,
@@ -2047,24 +2050,37 @@ impl App {
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(BG1).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| self.status_bar(ui));
+        // The player always keeps room: side panels and the timeline cannot swallow it.
+        const PLAYER_MIN_W: f32 = 420.0;
+        const PLAYER_MIN_H: f32 = 300.0;
+        const LEFT_MIN: f32 = 230.0;
+        const RIGHT_MIN: f32 = 280.0;
+        let timeline_max = (ui.available_height() - PLAYER_MIN_H).max(190.0);
         egui::Panel::bottom("timeline")
             .resizable(true)
             .default_size(300.0)
             .min_size(190.0)
+            .max_size(timeline_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::symmetric(8, 6)))
             .show(ui, |ui| self.timeline(ui));
-        egui::Panel::left("bin")
+        let total_w = ui.available_width();
+        let left_max = (total_w - PLAYER_MIN_W - self.right_w.max(RIGHT_MIN)).max(LEFT_MIN);
+        let left = egui::Panel::left("bin")
             .resizable(true)
             .default_size(290.0)
-            .min_size(230.0)
+            .min_size(LEFT_MIN)
+            .max_size(left_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(10)))
             .show(ui, |ui| self.bin(ui));
-        egui::Panel::right("props")
+        let right_max = (total_w - left.response.rect.width() - PLAYER_MIN_W).max(RIGHT_MIN);
+        let right = egui::Panel::right("props")
             .resizable(true)
             .default_size(340.0)
-            .min_size(280.0)
+            .min_size(RIGHT_MIN)
+            .max_size(right_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(10)))
             .show(ui, |ui| self.right_panel(ui));
+        self.right_w = right.response.rect.width();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(18, 19, 23)).inner_margin(Margin::same(10)))
             .show(ui, |ui| self.player(ui));
