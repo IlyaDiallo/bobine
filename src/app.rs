@@ -497,6 +497,10 @@ impl App {
                     if ok == 0 {
                         self.checkpoint("Importer des fichiers");
                     }
+                    // A new file hidden by the type filter would look lost: show everything.
+                    if !self.s.bin_filter.keeps(m.kind) {
+                        self.s.bin_filter = BinFilter::All;
+                    }
                     let id = self.p.add_media(m);
                     first.get_or_insert(id);
                     let key = path.to_string_lossy().into_owned();

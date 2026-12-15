@@ -229,8 +229,28 @@ impl App {
             }
             return;
         }
+        // Filter by type: Tout / Vidéos / Sons / Autres (with how many of each).
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} fichier(s)", items.len())).small().color(WEAK));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for f in crate::features::BinFilter::ALL {
+                let n = items.iter().filter(|m| f.keeps(m.kind)).count();
+                if f != crate::features::BinFilter::All && n == 0 && self.s.bin_filter != f {
+                    continue;
+                }
+                let on = self.s.bin_filter == f;
+                let label = RichText::new(format!("{} {n}", f.label())).small();
+                if ui.add(egui::Button::new(if on { label.color(Color32::WHITE) } else { label }).selected(on).corner_radius(10)).on_hover_text(f.tip()).clicked() && !on {
+                    self.s.bin_filter = f;
+                    self.s.save();
+                }
+            }
+        });
+        let total = items.len();
+        let filter = self.s.bin_filter;
+        let items: Vec<Media> = items.into_iter().filter(|m| filter.keeps(m.kind)).collect();
+        ui.horizontal_wrapped(|ui| {
+            let shown = if items.len() == total { format!("{total} fichier(s)") } else { format!("{} sur {total} fichier(s)", items.len()) };
+            ui.label(RichText::new(shown).small().color(WEAK));
             {
                 let mut sort = self.s.bin_sort;
                 egui::ComboBox::from_id_salt("bin_sort")
@@ -248,6 +268,15 @@ impl App {
                 }
             }
         });
+        if items.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Aucun fichier de ce type.").color(WEAK));
+            if ui.button("Tout montrer").clicked() {
+                self.s.bin_filter = crate::features::BinFilter::All;
+                self.s.save();
+            }
+            return;
+        }
         const CARD: f32 = 265.0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let gap = 6.0;

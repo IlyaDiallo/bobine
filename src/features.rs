@@ -186,6 +186,8 @@ pub struct Settings {
     pub suggestions_off: bool,
     #[serde(default)]
     pub bin_sort: BinSort,
+    #[serde(default)]
+    pub bin_filter: BinFilter,
     /// "Toutes les pistes": cut every track together and select what lines up on other tracks.
     #[serde(default = "yes")]
     pub all_tracks: bool,
@@ -203,6 +205,45 @@ pub enum BinSort {
     LastImported,
     NameAz,
     NameZa,
+}
+
+/// Which files "Mes fichiers" shows.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum BinFilter {
+    #[default]
+    All,
+    Videos,
+    Sounds,
+    Others,
+}
+
+impl BinFilter {
+    pub const ALL: [BinFilter; 4] = [BinFilter::All, BinFilter::Videos, BinFilter::Sounds, BinFilter::Others];
+    pub fn label(self) -> &'static str {
+        match self {
+            BinFilter::All => "Tout",
+            BinFilter::Videos => "🎞 Vidéos",
+            BinFilter::Sounds => "🎵 Sons",
+            BinFilter::Others => "🖼 Autres",
+        }
+    }
+    pub fn tip(self) -> &'static str {
+        match self {
+            BinFilter::All => "Montrer tous les fichiers",
+            BinFilter::Videos => "Montrer seulement les vidéos",
+            BinFilter::Sounds => "Montrer seulement les sons (musiques, voix, enregistrements)",
+            BinFilter::Others => "Montrer les photos, animations, fonds de couleur et mires",
+        }
+    }
+    pub fn keeps(self, kind: crate::model::MediaKind) -> bool {
+        use crate::model::MediaKind;
+        match self {
+            BinFilter::All => true,
+            BinFilter::Videos => kind == MediaKind::Video,
+            BinFilter::Sounds => kind == MediaKind::Audio,
+            BinFilter::Others => !matches!(kind, MediaKind::Video | MediaKind::Audio),
+        }
+    }
 }
 
 impl BinSort {
@@ -229,6 +270,7 @@ impl Default for Settings {
             recent: Vec::new(),
             suggestions_off: false,
             bin_sort: BinSort::NewestFirst,
+            bin_filter: BinFilter::All,
             all_tracks: true,
         }
     }
