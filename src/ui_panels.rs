@@ -229,45 +229,45 @@ impl App {
             }
             return;
         }
-        // Filter by type: Tout / Vidéos / Sons / Autres (with how many of each).
+        // One row (wrapping only when narrow): type filters with counts, then the sort order.
+        let total = items.len();
+        let filter = self.s.bin_filter;
+        let shown_n = items.iter().filter(|m| filter.keeps(m.kind)).count();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for f in crate::features::BinFilter::ALL {
                 let n = items.iter().filter(|m| f.keeps(m.kind)).count();
-                if f != crate::features::BinFilter::All && n == 0 && self.s.bin_filter != f {
+                if f != crate::features::BinFilter::All && n == 0 && filter != f {
                     continue;
                 }
-                let on = self.s.bin_filter == f;
+                let on = filter == f;
                 let label = RichText::new(format!("{} {n}", f.label())).small();
                 if ui.add(egui::Button::new(if on { label.color(Color32::WHITE) } else { label }).selected(on).corner_radius(10)).on_hover_text(f.tip()).clicked() && !on {
                     self.s.bin_filter = f;
                     self.s.save();
                 }
             }
-        });
-        let total = items.len();
-        let filter = self.s.bin_filter;
-        let items: Vec<Media> = items.into_iter().filter(|m| filter.keeps(m.kind)).collect();
-        ui.horizontal_wrapped(|ui| {
-            let shown = if items.len() == total { format!("{total} fichier(s)") } else { format!("{} sur {total} fichier(s)", items.len()) };
-            ui.label(RichText::new(shown).small().color(WEAK));
-            {
-                let mut sort = self.s.bin_sort;
-                egui::ComboBox::from_id_salt("bin_sort")
-                    .selected_text(sort.label())
-                    .show_ui(ui, |ui| {
-                        for k in crate::features::BinSort::ALL {
-                            ui.selectable_value(&mut sort, k, k.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Ordre des fichiers (les dates sont celles des fichiers sur l'ordinateur)");
-                if sort != self.s.bin_sort {
-                    self.s.bin_sort = sort;
-                    self.s.save();
-                }
+            if shown_n != total {
+                ui.label(RichText::new(format!("{shown_n} sur {total}")).small().color(WEAK));
+            }
+            ui.add_space(6.0);
+            let mut sort = self.s.bin_sort;
+            egui::ComboBox::from_id_salt("bin_sort")
+                .selected_text(sort.label())
+                .show_ui(ui, |ui| {
+                    for k in crate::features::BinSort::ALL {
+                        ui.selectable_value(&mut sort, k, k.label());
+                    }
+                })
+                .response
+                .on_hover_text("Ordre des fichiers (les dates sont celles des fichiers sur l'ordinateur)");
+            if sort != self.s.bin_sort {
+                self.s.bin_sort = sort;
+                self.s.save();
             }
         });
+        let filter = self.s.bin_filter;
+        let items: Vec<Media> = items.into_iter().filter(|m| filter.keeps(m.kind)).collect();
         if items.is_empty() {
             ui.add_space(12.0);
             ui.label(RichText::new("Aucun fichier de ce type.").color(WEAK));
