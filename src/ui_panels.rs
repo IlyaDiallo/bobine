@@ -69,6 +69,18 @@ impl App {
                 if ui.add(accent_button("⬆  Exporter la vidéo", 15.5).min_size(vec2(0.0, 32.0))).on_hover_text("Créer le fichier vidéo final (Ctrl+E)").clicked() {
                     self.open_export();
                 }
+                if self.on(Feature::Thumbnail)
+                    && ui
+                        .selectable_label(self.thumb_open, if compact { "🖼" } else { "🖼 Vignette" })
+                        .on_hover_text("Créer l'image d'aperçu de la vidéo (16:9)")
+                        .clicked()
+                {
+                    if self.thumb_open {
+                        self.thumb_open = false;
+                    } else {
+                        self.open_thumbnail();
+                    }
+                }
                 ui.add_space(4.0);
                 if ui.selectable_label(self.show_help, "❓ Aide").on_hover_text("Premiers pas et raccourcis clavier").clicked() {
                     self.show_help = !self.show_help;

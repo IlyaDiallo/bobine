@@ -10,6 +10,7 @@ use eframe::egui::{self, vec2, Align2, Color32, FontId, Margin, RichText, Stroke
 
 impl App {
     pub fn windows(&mut self, ctx: &egui::Context) {
+        self.thumbnail_window(ctx);
         if self.export.open {
             let mut open = true;
             egui::Window::new("⬆ Exporter la vidéo")

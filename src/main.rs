@@ -11,10 +11,12 @@ mod media;
 mod model;
 mod render;
 mod safety;
+mod thumb;
 #[cfg(test)]
 mod tests;
 mod ui_dialogs;
 mod ui_inspector;
+mod ui_thumb;
 mod ui_panels;
 mod ui_timeline;
 

@@ -55,10 +55,11 @@ pub enum Feature {
     Scopes,
     Timecode,
     ExportAdvanced,
+    Thumbnail,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 18] = [
+    pub const ALL: [Feature; 19] = [
         Feature::Looks,
         Feature::Titles,
         Feature::Fades,
@@ -77,13 +78,14 @@ impl Feature {
         Feature::Scopes,
         Feature::Timecode,
         Feature::ExportAdvanced,
+        Feature::Thumbnail,
     ];
 
     pub fn level(self) -> Level {
         use Feature::*;
         match self {
             Looks | Titles | Fades => Level::Beginner,
-            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement => Level::Intermediate,
+            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail => Level::Intermediate,
             _ => Level::Expert,
         }
     }
@@ -109,6 +111,7 @@ impl Feature {
             Scopes => "Analyse de l'image (histogramme)",
             Timecode => "Affichage image par image",
             ExportAdvanced => "Réglages d'export détaillés",
+            Thumbnail => "Vignette de la vidéo",
         }
     }
 
@@ -133,6 +136,7 @@ impl Feature {
             Scopes => "📊",
             Timecode => "⏱",
             ExportAdvanced => "⚙",
+            Thumbnail => "🖼",
         }
     }
 
@@ -157,6 +161,7 @@ impl Feature {
             Scopes => "Vérifiez l'exposition avec un histogramme.",
             Timecode => "Temps au format hh:mm:ss:images et déplacement image par image.",
             ExportAdvanced => "Choisissez codec, débit, résolution et cadence.",
+            Thumbnail => "Créez l'image d'aperçu de la vidéo (16:9) : fond, textes, images, flèches et formes.",
         }
     }
 }

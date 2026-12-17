@@ -31,6 +31,8 @@ pub enum Bg {
     Probed(Vec<(PathBuf, Result<Media, String>, Option<RgbaImage>)>),
     Thumb(u64, Option<RgbaImage>),
     Wave(u64, Option<Vec<u8>>),
+    ThumbPicked(Option<PathBuf>, bool),
+    ThumbSaveTo(Option<PathBuf>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,14 @@ pub struct App {
     pub sel_more: Vec<u64>,
     /// Width of the right panel at the last frame (to keep room for the player).
     pub right_w: f32,
+    pub thumb_open: bool,
+    pub thumb_sel: Option<u64>,
+    pub thumb_drag: Option<crate::ui_thumb::ThumbDrag>,
+    pub thumb_tex: Option<(crate::thumb::ThumbDoc, u64, TextureHandle)>,
+    pub thumb_frame: Option<(f64, u32, u64, Arc<RgbaImage>)>,
+    pub thumb_images: crate::thumb::ImageCache,
+    pub thumb_guides: Vec<(bool, f32)>,
+    pub thumb_out_h: u32,
     pub pps: f32,
     pub scroll: f64,
     pub drag: Option<Drag>,
@@ -214,6 +224,14 @@ impl App {
             sel: None,
             sel_more: Vec::new(),
             right_w: 340.0,
+            thumb_open: false,
+            thumb_sel: None,
+            thumb_drag: None,
+            thumb_tex: None,
+            thumb_frame: None,
+            thumb_images: Default::default(),
+            thumb_guides: Vec::new(),
+            thumb_out_h: 720,
             pps: 60.0,
             scroll: 0.0,
             drag: None,
@@ -440,6 +458,14 @@ impl App {
                 Bg::Probed(results) => {
                     self.busy.retain(|b| b != "import");
                     self.finish_import(results);
+                }
+                Bg::ThumbPicked(file, background) => {
+                    self.busy.retain(|b| b != "dialog");
+                    self.thumb_picked(file, background);
+                }
+                Bg::ThumbSaveTo(path) => {
+                    self.busy.retain(|b| b != "dialog");
+                    self.thumb_save_to(path);
                 }
                 Bg::Wave(id, peaks) => {
                     self.busy.retain(|b| b != &format!("wave{id}"));
@@ -1541,6 +1567,13 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::I))) {
             self.import_dialog();
         }
+        // While the thumbnail editor is open, the film's keys are off (Suppr removes the chosen element).
+        if self.thumb_open {
+            if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+                self.thumb_delete_selected();
+            }
+            return;
+        }
         if !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::A))) {
             self.select_all();
         }
@@ -2017,6 +2050,26 @@ impl App {
             self.sel_more.retain(|id| Some(*id) != sel && p.clip(*id).is_some());
         }
         self.handle_screenshot(&ctx);
+        // Check pictures can show the thumbnail editor with a few elements.
+        if self.screenshot.is_some() && self.frames == 2 && std::env::var_os("BOBINE_SHOT_THUMBNAIL").is_some() {
+            self.open_thumbnail();
+            if let Some(doc) = self.p.thumbnail.as_mut() {
+                let t = doc.add(crate::thumb::ThumbKind::Text);
+                if let Some(it) = doc.item_mut(t) {
+                    it.text = "MES VACANCES".into();
+                }
+                let a = doc.add(crate::thumb::ThumbKind::Arrow);
+                let r = doc.add(crate::thumb::ThumbKind::Rect);
+                if let Some(it) = doc.item_mut(r) {
+                    it.a = [0.0, 0.72];
+                    it.b = [1.0, 1.0];
+                    it.fill = Some([0, 0, 0, 150]);
+                    it.width = 0.0;
+                }
+                doc.add(crate::thumb::ThumbKind::Ellipse);
+                self.thumb_sel = Some(a);
+            }
+        }
         self.handle_close(&ctx);
         self.autosave(&ctx);
         self.poll_background(&ctx);

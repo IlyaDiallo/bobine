@@ -373,6 +373,9 @@ pub struct Project {
     pub markers: Vec<Marker>,
     pub next_id: u64,
     pub magnetic: bool,
+    /// The video's thumbnail ("vignette"), kept with the project so it can be changed later.
+    #[serde(default)]
+    pub thumbnail: Option<crate::thumb::ThumbDoc>,
 }
 
 pub const MAIN_TRACK: usize = 0;
@@ -396,6 +399,7 @@ impl Project {
             markers: Vec::new(),
             next_id: 1,
             magnetic: true,
+            thumbnail: None,
         }
     }
 

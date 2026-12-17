@@ -732,3 +732,128 @@ fn check_panels(sw: f32, sh: f32, extra_files: usize) {
     let after = player(&app);
     assert!(after.height() >= 270.0, "player keeps its height: {}", after.height());
 }
+
+#[test]
+#[ignore]
+fn glyph_coverage() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let _app = crate::app::App::with_context(&ctx, opts);
+    let mut input = egui::RawInput::default();
+    input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+    let mut out = ctx.run_ui(input, |_| {});
+    out.textures_delta.clear();
+    let cands = ["➡", "╱", "▭", "⬜", "◯", "⭕", "●", "○", "◻", "⬛", "🔲", "📏", "↗", "⤴", "⬅", "⬆", "⬇", "🖼", "🔤", "✏", "🖌", "◼", "▢", "□", "■", "◢", "⟋", "/", "⇗", "🏹", "💾", "🎯", "🧲", "⏺", "🟥", "⚪", "🔴", "🔵"];
+    ctx.fonts_mut(|f| {
+        for c in cands {
+            println!("GLYPH {c} {}", f.has_glyphs(&egui::FontId::proportional(14.0), c));
+        }
+    });
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+    out.textures_delta.clear();
+}
+
+#[test]
+fn thumbnail_draws_shapes_text_and_background() {
+    use crate::thumb::*;
+    let mut doc = ThumbDoc { background: ThumbBg::Color([0, 0, 255, 255]), ..Default::default() };
+    let r = doc.add(ThumbKind::Rect);
+    if let Some(it) = doc.item_mut(r) {
+        it.a = [0.0, 0.0];
+        it.b = [0.25, 0.5];
+        it.fill = Some([255, 0, 0, 255]);
+        it.width = 0.0;
+    }
+    let t = doc.add(ThumbKind::Text);
+    if let Some(it) = doc.item_mut(t) {
+        it.a = [0.5, 0.5];
+        it.text = "MMM".into();
+        it.size = 0.3;
+        it.outline = None;
+    }
+    let a = doc.add(ThumbKind::Arrow);
+    if let Some(it) = doc.item_mut(a) {
+        it.a = [0.1, 0.9];
+        it.b = [0.4, 0.9];
+        it.color = [0, 255, 0, 255];
+    }
+    let text = crate::render::TextRenderer::new();
+    let mut cache = ImageCache::default();
+    let img = render(&doc, 320, 180, None, &mut cache, &text);
+    assert_eq!(img.get_pixel(20, 40).0, [255, 0, 0, 255], "filled rectangle");
+    assert_eq!(img.get_pixel(300, 20).0, [0, 0, 255, 255], "background colour");
+    let white = (160..300).flat_map(|x| (95..170).map(move |y| (x, y))).filter(|&(x, y)| img.get_pixel(x, y).0 == [255, 255, 255, 255]).count();
+    assert!(white > 200, "text drawn ({white} white pixels)");
+    assert_eq!(img.get_pixel(110, 162).0[1], 255, "arrow drawn");
+    // Text box measured for selection.
+    let (lo, hi) = doc.items[1].bounds(&text);
+    assert!(hi[0] > lo[0] + 0.1 && hi[1] > lo[1] + 0.2);
+}
+
+/// In the editor, a rectangle dragged close to the left edge snaps exactly onto it.
+#[test]
+fn thumbnail_editor_snaps_to_edges() {
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Expert), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.open_thumbnail();
+    let id = app.p.thumbnail.as_mut().unwrap().add(crate::thumb::ThumbKind::Rect);
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..4 {
+        step(&mut app, vec![]);
+    }
+    let canvas = app.test_rects.iter().find(|(n, _)| n == "thumb_canvas").map(|r| r.1).expect("editor shown");
+    for _ in 0..30 {
+        step(&mut app, vec![]);
+    }
+    let later = app.test_rects.iter().find(|(n, _)| n == "thumb_canvas").map(|r| r.1).unwrap();
+    assert_eq!(canvas, later, "the editor window keeps its size");
+    let it = app.p.thumbnail.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().clone();
+    // Grab the rectangle's middle and move it so its left edge lands 5 px from the thumbnail's edge.
+    let mid = egui::pos2(canvas.left() + (it.a[0] + it.b[0]) * 0.5 * canvas.width(), canvas.top() + (it.a[1] + it.b[1]) * 0.5 * canvas.height());
+    let target = mid - egui::vec2(it.a[0] * canvas.width() - 5.0, 0.0);
+    let btn = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(mid)]);
+    step(&mut app, vec![btn(mid, true)]);
+    for i in 1..=10 {
+        step(&mut app, vec![egui::Event::PointerMoved(mid + (target - mid) * (i as f32 / 10.0))]);
+    }
+    step(&mut app, vec![btn(target, false)]);
+    step(&mut app, vec![]);
+    let moved = app.p.thumbnail.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().clone();
+    let canvas2 = app.test_rects.iter().find(|(n, _)| n == "thumb_canvas").map(|r| r.1);
+    assert_eq!(canvas2, Some(canvas));
+    assert_eq!(app.thumb_sel, Some(id));
+    assert!(moved.a[0].abs() < 1e-6, "left edge snapped onto the thumbnail edge: {}", moved.a[0]);
+    assert!(((moved.b[0] - moved.a[0]) - (it.b[0] - it.a[0])).abs() < 1e-5, "size kept");
+    // Saving writes a 16:9 picture (PNG, or JPG at 1920×1080).
+    let dir = std::env::temp_dir();
+    let png = dir.join(format!("bobine-vignette-{}.png", std::process::id()));
+    let jpg = dir.join(format!("bobine-vignette-{}.jpg", std::process::id()));
+    app.thumb_save_to(Some(png.clone()));
+    app.thumb_out_h = 1080;
+    app.thumb_save_to(Some(jpg.clone()));
+    let (pw, ph) = image::image_dimensions(&png).expect("png written");
+    let (jw, jh) = image::image_dimensions(&jpg).expect("jpg written");
+    std::fs::remove_file(&png).ok();
+    std::fs::remove_file(&jpg).ok();
+    assert_eq!((pw, ph, jw, jh), (1280, 720, 1920, 1080));
+    // Undo brings it back.
+    app.do_undo();
+    let back = app.p.thumbnail.as_ref().unwrap().items.iter().find(|i| i.id == id).map(|i| i.a[0]);
+    assert!(back.map(|x| (x - it.a[0]).abs() < 1e-6).unwrap_or(true));
+}
