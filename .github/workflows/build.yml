@@ -40,6 +40,7 @@ jobs:
         run: |
           mkdir -p dist/bobine
           cp target/release/bobine README.md dist/bobine/
+          mkdir -p dist/bobine/licences && cp assets/fonts/*.txt dist/bobine/licences/ && cp assets/emoji/LICENSE-GRAPHICS.txt dist/bobine/licences/twemoji-LICENSE-GRAPHICS.txt
           tar -C dist -czf bobine-${{ matrix.name }}.tar.gz bobine
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -47,6 +48,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/bobine | Out-Null
           Copy-Item target/release/bobine.exe, README.md dist/bobine/
+          New-Item -ItemType Directory -Force dist/bobine/licences | Out-Null
+          Copy-Item assets/fonts/*.txt dist/bobine/licences/
+          Copy-Item assets/emoji/LICENSE-GRAPHICS.txt dist/bobine/licences/twemoji-LICENSE-GRAPHICS.txt
           Compress-Archive -Path dist/bobine -DestinationPath bobine-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:

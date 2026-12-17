@@ -3,6 +3,7 @@
 mod anim;
 mod app;
 mod audio;
+mod emoji;
 mod export;
 mod features;
 mod ffmpeg_install;

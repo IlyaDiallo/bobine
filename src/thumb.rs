@@ -2,6 +2,7 @@
 //! of the film) with texts, pictures, arrows, lines, rectangles and circles on top.
 //! Positions are fractions of the picture (0..1), so any output size gives the same result.
 
+use crate::model::FontChoice;
 use crate::render::TextRenderer;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,8 @@ pub enum ThumbKind {
     Line,
     Rect,
     Ellipse,
+    /// A colour emoji (kept square).
+    Emoji,
 }
 
 impl ThumbKind {
@@ -36,6 +39,7 @@ impl ThumbKind {
             ThumbKind::Line => "Trait",
             ThumbKind::Rect => "Rectangle",
             ThumbKind::Ellipse => "Cercle",
+            ThumbKind::Emoji => "Émoji",
         }
     }
     /// Items drawn from one point to another (the others fill a box).
@@ -60,6 +64,8 @@ pub struct ThumbItem {
     pub size: f32,
     pub outline: Option<[u8; 4]>,
     pub path: String,
+    #[serde(default)]
+    pub font: FontChoice,
 }
 
 impl ThumbItem {
@@ -70,6 +76,7 @@ impl ThumbItem {
             ThumbKind::Text => ([0.06, 0.08], [0.6, 0.25]),
             // A true circle on a 16:9 picture: as many pixels high as wide.
             ThumbKind::Ellipse => ([0.40, 0.5 - 0.1 * 16.0 / 9.0], [0.60, 0.5 + 0.1 * 16.0 / 9.0]),
+            ThumbKind::Emoji => ([0.78, 0.5 - 0.08 * 16.0 / 9.0], [0.94, 0.5 + 0.08 * 16.0 / 9.0]),
             _ => ([0.35, 0.30], [0.65, 0.70]),
         };
         ThumbItem {
@@ -88,6 +95,7 @@ impl ThumbItem {
             size: 0.13,
             outline: if kind == ThumbKind::Text { Some([0, 0, 0, 255]) } else { None },
             path: String::new(),
+            font: if kind == ThumbKind::Text { FontChoice::Affiche } else { FontChoice::Classique },
         }
     }
 
@@ -108,7 +116,7 @@ pub fn text_size(it: &ThumbItem, text: &TextRenderer) -> (f32, f32) {
     let h = 720.0;
     let px = it.size * h;
     let t = if it.text.is_empty() { " " } else { &it.text };
-    let (w, th) = text.measure(t, px);
+    let (w, th) = text.with_font(it.font).measure(t, px);
     (w / (h * 16.0 / 9.0), th / h)
 }
 
@@ -176,13 +184,14 @@ pub fn render(doc: &ThumbDoc, w: u32, h: u32, frame: Option<&RgbaImage>, images:
     for it in &doc.items {
         match it.kind {
             ThumbKind::Text => {
+                let text = &text.with_font(it.font);
                 let px = it.size * hf;
                 let (x, y) = (it.a[0] * wf, it.a[1] * hf);
                 if let Some(o) = it.outline {
                     let r = (px * 0.06).max(1.0);
                     for k in 0..16 {
                         let ang = k as f32 / 16.0 * std::f32::consts::TAU;
-                        text.draw(&mut img, &it.text, px, x + r * ang.cos(), y + r * ang.sin(), o, false);
+                        text.draw_letters(&mut img, &it.text, px, x + r * ang.cos(), y + r * ang.sin(), o, false);
                     }
                 }
                 text.draw(&mut img, &it.text, px, x, y, it.color, false);
@@ -197,6 +206,17 @@ pub fn render(doc: &ThumbDoc, w: u32, h: u32, frame: Option<&RgbaImage>, images:
                 }
                 let scaled = image::imageops::resize(src.as_ref(), bw, bh, image::imageops::FilterType::Triangle);
                 over(&mut img, &scaled, bx, by);
+            }
+            ThumbKind::Emoji => {
+                let Some(c) = it.text.chars().next() else { continue };
+                let (lo, hi) = it.bounds(text);
+                let (bw, bh) = ((hi[0] - lo[0]) * wf, (hi[1] - lo[1]) * hf);
+                let side = bw.min(bh).round().clamp(1.0, 4000.0);
+                if let Some(pic) = crate::emoji::picture(c, side as u32) {
+                    let x = (lo[0] * wf + (bw - side) * 0.5).round() as i64;
+                    let y = (lo[1] * hf + (bh - side) * 0.5).round() as i64;
+                    over(&mut img, &pic, x, y);
+                }
             }
             _ => {
                 if let Some((pm, x, y)) = shape(it, wf, hf) {

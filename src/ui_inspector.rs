@@ -168,6 +168,19 @@ impl App {
                             te.request_focus();
                         }
                         ui.horizontal(|ui| {
+                            ui.label("Police");
+                            crate::ui_panels::font_combo(ui, "title_font", &mut ts.font);
+                        });
+                        let open = self.emoji_open == Some("title");
+                        if self.emoji_toggle(ui, open, "Ajouter un émoji").clicked() {
+                            self.emoji_open = if open { None } else { Some("title") };
+                        }
+                        if open {
+                            if let Some(e) = self.emoji_grid(ui) {
+                                ts.text.push(e);
+                            }
+                        }
+                        ui.horizontal(|ui| {
                             ui.label("Taille");
                             let mut pct = ts.size * 100.0;
                             if ui.add(egui::Slider::new(&mut pct, 3.0..=30.0).suffix(" %").max_decimals(0)).changed() {

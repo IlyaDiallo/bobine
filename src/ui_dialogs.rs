@@ -390,6 +390,10 @@ impl App {
                 }
                 ui.label("L'aperçu est muet : le son est mixé lors de l'export.");
             });
+            egui::CollapsingHeader::new(RichText::new("📜 Crédits").strong()).show(ui, |ui| {
+                ui.label("Polices Anton, Bebas Neue, Bangers et Lobster : licence SIL Open Font License 1.1. Police Permanent Marker : licence Apache 2.0.");
+                ui.label("Émojis : Twemoji, © Twitter, Inc. et autres contributeurs, licence CC-BY 4.0.");
+            });
         });
     }
 

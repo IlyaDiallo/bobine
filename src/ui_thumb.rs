@@ -4,7 +4,7 @@
 use crate::app::*;
 use crate::model::*;
 use crate::thumb::*;
-use crate::ui_panels::{accent_button, color_edit, section};
+use crate::ui_panels::{accent_button, color_edit, font_combo, section};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, TextureOptions};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -276,6 +276,8 @@ impl App {
                         let shift = ui.input(|i| i.modifiers.shift);
                         let image_ratio = if orig.kind == ThumbKind::Image {
                             self.thumb_images.get(&orig.path).map(|i| i.height() as f32 / i.width().max(1) as f32 * 16.0 / 9.0)
+                        } else if orig.kind == ThumbKind::Emoji {
+                            Some(16.0 / 9.0)
                         } else if orig.kind == ThumbKind::Ellipse && !shift {
                             let w = (orig.b[0] - orig.a[0]).abs();
                             (w > 1e-4).then(|| (orig.b[1] - orig.a[1]).abs() / w)
@@ -412,7 +414,7 @@ impl App {
         });
         section(ui, "➕ Ajouter", |ui| {
             ui.horizontal_wrapped(|ui| {
-                let mut add = |doc: &mut ThumbDoc, k: ThumbKind| Some(doc.add(k));
+                let add = |doc: &mut ThumbDoc, k: ThumbKind| Some(doc.add(k));
                 let mut new_id = None;
                 if ui.button("🔤 Texte").clicked() {
                     new_id = add(doc, ThumbKind::Text);
@@ -432,10 +434,25 @@ impl App {
                 if ui.button("⭕ Cercle").on_hover_text("Un cercle qui reste rond. Maintenez Maj en tirant un coin pour en faire un ovale.").clicked() {
                     new_id = add(doc, ThumbKind::Ellipse);
                 }
+                let open = self.emoji_open == Some("thumb_add");
+                if self.emoji_toggle(ui, open, "Émoji").on_hover_text("Un émoji en couleur, que l'on peut agrandir").clicked() {
+                    self.emoji_open = if open { None } else { Some("thumb_add") };
+                }
                 if new_id.is_some() {
                     self.thumb_sel = new_id;
                 }
             });
+            if self.emoji_open == Some("thumb_add") {
+                ui.label(RichText::new("Cliquez sur un émoji pour l'ajouter :").small().color(WEAK));
+                if let Some(c) = self.emoji_grid(ui) {
+                    let id = doc.add(ThumbKind::Emoji);
+                    if let Some(it) = doc.item_mut(id) {
+                        it.text = c.to_string();
+                    }
+                    self.thumb_sel = Some(id);
+                    self.emoji_open = None;
+                }
+            }
         });
         let sel = self.thumb_sel.and_then(|id| doc.items.iter().position(|i| i.id == id));
         if let Some(k) = sel {
@@ -446,6 +463,19 @@ impl App {
                 match kind {
                     ThumbKind::Text => {
                         ui.add(egui::TextEdit::multiline(&mut it.text).desired_rows(2).desired_width(f32::INFINITY));
+                        ui.horizontal(|ui| {
+                            ui.label("Police");
+                            font_combo(ui, "thumb_font", &mut it.font);
+                        });
+                        let open = self.emoji_open == Some("thumb_text");
+                        if self.emoji_toggle(ui, open, "Ajouter un émoji au texte").clicked() {
+                            self.emoji_open = if open { None } else { Some("thumb_text") };
+                        }
+                        if open {
+                            if let Some(c) = self.emoji_grid(ui) {
+                                it.text.push(c);
+                            }
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Taille");
                             let mut pct = it.size * 100.0;
@@ -464,6 +494,12 @@ impl App {
                                 color_edit(ui, o);
                             }
                         });
+                    }
+                    ThumbKind::Emoji => {
+                        ui.label(RichText::new("Tirez un coin pour l'agrandir. Pour le changer, cliquez sur un autre émoji :").small().color(WEAK));
+                        if let Some(c) = self.emoji_grid(ui) {
+                            it.text = c.to_string();
+                        }
                     }
                     ThumbKind::Image => {
                         let name = std::path::Path::new(&it.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

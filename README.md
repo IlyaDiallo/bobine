@@ -20,7 +20,8 @@ les vidéos, le son et exporter).
 - Frise de montage aimantée, pistes vidéo, titres et son, option « Toutes les pistes »
   pour couper et supprimer sans désynchroniser le son et l'image
 - Aperçu des fichiers avant de les placer, écoute des sons, enregistrement au micro
-- Titres, fondus, transitions, filtres, images clés, repères
+- Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
+- Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis
 - Sélection multiple (Ctrl + clic), copier / coller (Ctrl+C / Ctrl+V)
 - Import des projets MLT (format de Shotcut)
 - Export MP4 (H.264 / H.265), WebM, suite d'images PNG
@@ -36,3 +37,10 @@ cargo build --release
 ```
 
 Le programme se trouve ensuite dans `target/release/`.
+
+## Crédits
+
+- Polices Anton, Bebas Neue, Bangers et Lobster : licence SIL Open Font License 1.1 ;
+  Permanent Marker : licence Apache 2.0 (fichiers de licence dans `assets/fonts/`).
+- Émojis : [Twemoji](https://github.com/jdecked/twemoji), © Twitter, Inc. et autres
+  contributeurs, licence CC-BY 4.0 (`assets/emoji/LICENSE-GRAPHICS.txt`).

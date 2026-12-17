@@ -125,6 +125,9 @@ pub struct App {
     pub thumb_images: crate::thumb::ImageCache,
     pub thumb_guides: Vec<(bool, f32)>,
     pub thumb_out_h: u32,
+    /// Colour emoji pictures for the pickers, and which picker is open.
+    pub emoji_tex: HashMap<char, TextureHandle>,
+    pub emoji_open: Option<&'static str>,
     pub pps: f32,
     pub scroll: f64,
     pub drag: Option<Drag>,
@@ -232,6 +235,8 @@ impl App {
             thumb_images: Default::default(),
             thumb_guides: Vec::new(),
             thumb_out_h: 720,
+            emoji_tex: HashMap::new(),
+            emoji_open: None,
             pps: 60.0,
             scroll: 0.0,
             drag: None,
@@ -1980,6 +1985,15 @@ fn setup_style(ctx: &egui::Context) {
             break;
         }
     }
+    // The title / thumbnail fonts, so the font menu shows each name in its own look.
+    for f in FontChoice::ALL {
+        if let Some(bytes) = f.bytes() {
+            fonts.font_data.insert(f.family().to_owned(), Arc::new(egui::FontData::from_static(bytes)));
+            let mut list = vec![f.family().to_owned()];
+            list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
+            fonts.families.insert(egui::FontFamily::Name(f.family().into()), list);
+        }
+    }
     ctx.set_fonts(fonts);
 
     let mut style = (*ctx.global_style()).clone();
@@ -1997,8 +2011,8 @@ fn setup_style(ctx: &egui::Context) {
     style.spacing.slider_width = 170.0;
     style.spacing.interact_size.y = 26.0;
     let v = &mut style.visuals;
-    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     *v = egui::Visuals::dark();
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.panel_fill = BG0;
     v.window_fill = BG1;
     v.extreme_bg_color = Color32::from_rgb(16, 17, 21);
@@ -2056,7 +2070,11 @@ impl App {
             if let Some(doc) = self.p.thumbnail.as_mut() {
                 let t = doc.add(crate::thumb::ThumbKind::Text);
                 if let Some(it) = doc.item_mut(t) {
-                    it.text = "MES VACANCES".into();
+                    it.text = "MES VACANCES 🔥".into();
+                }
+                let e = doc.add(crate::thumb::ThumbKind::Emoji);
+                if let Some(it) = doc.item_mut(e) {
+                    it.text = "😎".into();
                 }
                 let a = doc.add(crate::thumb::ThumbKind::Arrow);
                 let r = doc.add(crate::thumb::ThumbKind::Rect);
@@ -2068,7 +2086,10 @@ impl App {
                 }
                 doc.add(crate::thumb::ThumbKind::Ellipse);
                 let _ = a;
-                self.thumb_sel = Some(r);
+                self.thumb_sel = Some(if std::env::var_os("BOBINE_SHOT_THUMBNAIL_TEXT").is_some() { t } else { r });
+                if std::env::var_os("BOBINE_SHOT_THUMBNAIL_TEXT").is_some() {
+                    self.emoji_open = Some("thumb_text");
+                }
             }
         }
         self.handle_close(&ctx);

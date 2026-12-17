@@ -247,9 +247,68 @@ impl TextPos {
     }
 }
 
+/// Fonts for titles and thumbnails. All but "Classique" are bundled (free licences, see README).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub enum FontChoice {
+    #[default]
+    Classique,
+    Affiche,
+    Etroite,
+    Bd,
+    Feutre,
+    Elegante,
+}
+
+impl FontChoice {
+    pub const ALL: [FontChoice; 6] = [FontChoice::Classique, FontChoice::Affiche, FontChoice::Etroite, FontChoice::Bd, FontChoice::Feutre, FontChoice::Elegante];
+    pub fn label(self) -> &'static str {
+        match self {
+            FontChoice::Classique => "Classique",
+            FontChoice::Affiche => "Affiche",
+            FontChoice::Etroite => "Étroite",
+            FontChoice::Bd => "Bande dessinée",
+            FontChoice::Feutre => "Feutre",
+            FontChoice::Elegante => "Élégante",
+        }
+    }
+    pub fn tip(self) -> &'static str {
+        match self {
+            FontChoice::Classique => "Simple et très lisible",
+            FontChoice::Affiche => "Grosses lettres serrées, idéale pour les vignettes",
+            FontChoice::Etroite => "Fine et haute, tout en majuscules",
+            FontChoice::Bd => "Comme dans une bulle de bande dessinée",
+            FontChoice::Feutre => "Écrit à la main au gros feutre",
+            FontChoice::Elegante => "Lettres attachées",
+        }
+    }
+    /// Name used for the font in the interface.
+    pub fn family(self) -> &'static str {
+        match self {
+            FontChoice::Classique => "classique",
+            FontChoice::Affiche => "Anton",
+            FontChoice::Etroite => "Bebas Neue",
+            FontChoice::Bd => "Bangers",
+            FontChoice::Feutre => "Permanent Marker",
+            FontChoice::Elegante => "Lobster",
+        }
+    }
+    pub fn bytes(self) -> Option<&'static [u8]> {
+        Some(match self {
+            FontChoice::Classique => return None,
+            FontChoice::Affiche => include_bytes!("../assets/fonts/anton-Anton-Regular.ttf"),
+            FontChoice::Etroite => include_bytes!("../assets/fonts/bebasneue-BebasNeue-Regular.ttf"),
+            FontChoice::Bd => include_bytes!("../assets/fonts/bangers-Bangers-Regular.ttf"),
+            FontChoice::Feutre => include_bytes!("../assets/fonts/permanentmarker-PermanentMarker-Regular.ttf"),
+            FontChoice::Elegante => include_bytes!("../assets/fonts/lobster-Lobster-Regular.ttf"),
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextStyle {
     pub text: String,
+    #[serde(default)]
+    pub font: FontChoice,
     /// Height of a line as a fraction of the picture height.
     pub size: f32,
     pub color: [u8; 4],
@@ -263,6 +322,7 @@ impl Default for TextStyle {
     fn default() -> Self {
         TextStyle {
             text: "Mon titre".into(),
+            font: FontChoice::Classique,
             size: 0.10,
             color: [255, 255, 255, 255],
             background: false,

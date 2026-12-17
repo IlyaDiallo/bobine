@@ -864,3 +864,38 @@ fn new_circle_is_round_on_16_9() {
     let (w, h) = ((it.b[0] - it.a[0]) * 1280.0, (it.b[1] - it.a[1]) * 720.0);
     assert!((w - h).abs() < 0.5, "{w} × {h} pixels");
 }
+
+/// Each font writes differently, and emojis are drawn in colour in titles and thumbnails.
+#[test]
+fn fonts_and_emojis_draw() {
+    use crate::model::{FontChoice, TextStyle};
+    let text = TextRenderer::new();
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    for f in FontChoice::ALL {
+        let st = TextStyle { text: "Bonjour".into(), font: f, shadow: false, ..Default::default() };
+        let img = render::render_title(&st, 320, 180, &text);
+        let ink = img.pixels().filter(|p| p[3] > 128).count();
+        assert!(ink > 150, "{} draws letters ({ink})", f.label());
+        assert!(!seen.contains(img.as_raw()), "{} looks different from the others", f.label());
+        seen.push(img.as_raw().clone());
+    }
+    // A title with an emoji: the yellow face appears, and it takes room in the line.
+    let st = TextStyle { text: "Salut 😀".into(), shadow: false, ..Default::default() };
+    let img = render::render_title(&st, 320, 180, &text);
+    let yellow = img.pixels().filter(|p| p[3] > 200 && p[0] > 230 && p[1] > 180 && p[2] < 110).count();
+    assert!(yellow > 100, "emoji drawn in colour ({yellow})");
+    assert!(text.measure("A😀", 40.0).0 > text.measure("A", 40.0).0 + 30.0);
+    // A thumbnail emoji stays square and fills its box.
+    use crate::thumb::*;
+    let mut doc = ThumbDoc { background: ThumbBg::Color([0, 0, 0, 255]), ..Default::default() };
+    let id = doc.add(ThumbKind::Emoji);
+    doc.item_mut(id).unwrap().text = "😀".into();
+    let img = render(&doc, 640, 360, None, &mut ImageCache::default(), &text);
+    let (lo, hi) = doc.items[0].bounds(&text);
+    assert!((((hi[0] - lo[0]) * 640.0) - ((hi[1] - lo[1]) * 360.0)).abs() < 1.0, "square box");
+    let c = img.get_pixel((((lo[0] + hi[0]) * 0.5) * 640.0) as u32, (((lo[1] + hi[1]) * 0.5) * 360.0 - 25.0) as u32).0;
+    assert!(c[0] > 200 && c[1] > 150 && c[2] < 120, "yellow face in the middle, got {c:?}");
+    // Old projects without a font still open.
+    let old: TextStyle = serde_json::from_str(r#"{"text":"x","size":0.1,"color":[1,2,3,255],"background":false,"bg_color":[0,0,0,0],"shadow":true,"pos":"Center"}"#).unwrap();
+    assert_eq!(old.font, FontChoice::Classique);
+}

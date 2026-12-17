@@ -29,6 +29,20 @@ pub fn color_edit(ui: &mut egui::Ui, c: &mut [u8; 4]) -> bool {
     }
 }
 
+/// Font menu: each name is written in its own font.
+pub fn font_combo(ui: &mut egui::Ui, id: &str, f: &mut FontChoice) -> bool {
+    let fam = |c: FontChoice| if c.bytes().is_some() { egui::FontFamily::Name(c.family().into()) } else { egui::FontFamily::Proportional };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).selected_text(RichText::new(f.label()).family(fam(*f)).size(16.0)).width(170.0).show_ui(ui, |ui| {
+        for c in FontChoice::ALL {
+            if ui.selectable_value(f, c, RichText::new(c.label()).family(fam(c)).size(19.0)).on_hover_text(c.tip()).changed() {
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 pub fn accent_button(text: &str, size: f32) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_string()).strong().size(size).color(Color32::from_rgb(35, 20, 8)))
         .fill(ACCENT)
@@ -36,6 +50,39 @@ pub fn accent_button(text: &str, size: f32) -> egui::Button<'static> {
 }
 
 impl App {
+    fn emoji_texture(&mut self, ctx: &egui::Context, c: char) -> egui::TextureId {
+        self.emoji_tex
+            .entry(c)
+            .or_insert_with(|| {
+                let img = crate::emoji::picture(c, 48).unwrap_or_else(|| std::sync::Arc::new(image::RgbaImage::new(1, 1)));
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                ctx.load_texture(format!("emoji{}", c as u32), ci, egui::TextureOptions::LINEAR)
+            })
+            .id()
+    }
+
+    /// A toggle button with a colour smiley in front of its text.
+    pub fn emoji_toggle(&mut self, ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
+        let tex = self.emoji_texture(ui.ctx(), '😀');
+        ui.add(egui::Button::image_and_text(egui::Image::from_texture((tex, vec2(17.0, 17.0))), text).selected(selected))
+    }
+
+    /// A grid of the colour emojis; returns the one clicked.
+    pub fn emoji_grid(&mut self, ui: &mut egui::Ui) -> Option<char> {
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            for (c, _) in crate::emoji::ALL {
+                let tex = self.emoji_texture(ui.ctx(), *c);
+                let b = egui::Button::image(egui::Image::from_texture((tex, vec2(26.0, 26.0)))).frame(false);
+                if ui.add(b).clicked() {
+                    picked = Some(*c);
+                }
+            }
+        });
+        picked
+    }
+
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("🎬 Bobine").size(21.0).strong().color(ACCENT));

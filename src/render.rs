@@ -9,10 +9,29 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct TextRenderer {
     font: FontArc,
+    /// The "Classique" font (found on the computer).
+    base: FontArc,
 }
+
+/// Size of an emoji inside text, and the room it takes, as fractions of the font size.
+const EMOJI_SIZE: f32 = 0.84;
+const EMOJI_ADVANCE: f32 = 0.96;
 
 impl TextRenderer {
     pub fn new() -> Self {
+        let font = Self::system_font();
+        TextRenderer { base: font.clone(), font }
+    }
+
+    /// The same renderer, writing with another font.
+    pub fn with_font(&self, choice: FontChoice) -> TextRenderer {
+        static BUNDLED: std::sync::OnceLock<Vec<(FontChoice, FontArc)>> = std::sync::OnceLock::new();
+        let bundled = BUNDLED.get_or_init(|| FontChoice::ALL.iter().filter_map(|f| Some((*f, FontArc::try_from_slice(f.bytes()?).ok()?))).collect());
+        let font = bundled.iter().find(|(f, _)| *f == choice).map(|(_, a)| a.clone()).unwrap_or_else(|| self.base.clone());
+        TextRenderer { font, base: self.base.clone() }
+    }
+
+    fn system_font() -> FontArc {
         let candidates = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
@@ -23,13 +42,11 @@ impl TextRenderer {
         for c in candidates {
             if let Ok(bytes) = std::fs::read(c) {
                 if let Ok(font) = FontArc::try_from_vec(bytes) {
-                    return TextRenderer { font };
+                    return font;
                 }
             }
         }
-        TextRenderer {
-            font: FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("bundled font"),
-        }
+        FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("bundled font")
     }
 
     fn line_width(&self, line: &str, px: f32) -> f32 {
@@ -37,6 +54,14 @@ impl TextRenderer {
         let mut w = 0.0;
         let mut prev = None;
         for ch in line.chars() {
+            if ch == '\u{FE0F}' {
+                continue;
+            }
+            if crate::emoji::is_emoji(ch) {
+                w += px * EMOJI_ADVANCE;
+                prev = None;
+                continue;
+            }
             let id = f.glyph_id(ch);
             if let Some(p) = prev {
                 w += f.kern(p, id);
@@ -60,7 +85,18 @@ impl TextRenderer {
     }
 
     /// Draw text with its top-left corner at (x, y); lines are centred inside the block when `center`.
+    /// Emojis are drawn in colour (their colour does not follow `color`).
     pub fn draw(&self, img: &mut RgbaImage, text: &str, px: f32, x: f32, y: f32, color: [u8; 4], center: bool) {
+        self.draw_ex(img, text, px, x, y, color, center, true);
+    }
+
+    /// Only the letters (for outlines and shadows): emojis leave their room empty.
+    pub fn draw_letters(&self, img: &mut RgbaImage, text: &str, px: f32, x: f32, y: f32, color: [u8; 4], center: bool) {
+        self.draw_ex(img, text, px, x, y, color, center, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ex(&self, img: &mut RgbaImage, text: &str, px: f32, x: f32, y: f32, color: [u8; 4], center: bool, emojis: bool) {
         let (bw, _) = self.measure(text, px);
         let f = self.font.as_scaled(PxScale::from(px));
         let lh = self.line_height(px);
@@ -71,6 +107,29 @@ impl TextRenderer {
             let base = y + n as f32 * lh + f.ascent();
             let mut prev = None;
             for ch in line.chars() {
+                if ch == '\u{FE0F}' {
+                    continue;
+                }
+                if crate::emoji::is_emoji(ch) {
+                    let e = (px * EMOJI_SIZE).round().max(1.0);
+                    if emojis {
+                        if let Some(pic) = crate::emoji::picture(ch, e as u32) {
+                            let ex = (caret + (px * EMOJI_ADVANCE - e) * 0.5).round() as i32;
+                            let ey = (base - e * 0.86).round() as i32;
+                            let alpha = color[3] as f32 / 255.0;
+                            for (sx, sy, p) in pic.enumerate_pixels() {
+                                let (dx, dy) = (ex + sx as i32, ey + sy as i32);
+                                if p[3] == 0 || dx < 0 || dy < 0 || dx >= iw || dy >= ih {
+                                    continue;
+                                }
+                                blend_px(img.get_pixel_mut(dx as u32, dy as u32), [p[0], p[1], p[2], 255], p[3] as f32 / 255.0 * alpha);
+                            }
+                        }
+                    }
+                    caret += px * EMOJI_ADVANCE;
+                    prev = None;
+                    continue;
+                }
                 let id = f.glyph_id(ch);
                 if let Some(p) = prev {
                     caret += f.kern(p, id);
@@ -123,6 +182,7 @@ fn fill_rect(img: &mut RgbaImage, x0: f32, y0: f32, x1: f32, y1: f32, c: [u8; 4]
 
 /// A title drawn on a transparent picture of the project size.
 pub fn render_title(style: &TextStyle, w: u32, h: u32, text: &TextRenderer) -> RgbaImage {
+    let text = &text.with_font(style.font);
     let mut img = RgbaImage::new(w, h);
     let content = if style.text.trim().is_empty() { " " } else { style.text.as_str() };
     let px = (style.size * h as f32).max(4.0);
@@ -140,7 +200,7 @@ pub fn render_title(style: &TextStyle, w: u32, h: u32, text: &TextRenderer) -> R
     }
     if style.shadow {
         let off = (px * 0.05).max(1.0);
-        text.draw(&mut img, content, px, x + off, y + off, [0, 0, 0, 170], true);
+        text.draw_letters(&mut img, content, px, x + off, y + off, [0, 0, 0, 170], true);
     }
     text.draw(&mut img, content, px, x, y, style.color, true);
     img
