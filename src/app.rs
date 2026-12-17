@@ -2067,7 +2067,8 @@ impl App {
                     it.width = 0.0;
                 }
                 doc.add(crate::thumb::ThumbKind::Ellipse);
-                self.thumb_sel = Some(a);
+                let _ = a;
+                self.thumb_sel = Some(r);
             }
         }
         self.handle_close(&ctx);

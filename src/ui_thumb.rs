@@ -467,11 +467,11 @@ impl App {
                     }
                     _ => {
                         ui.horizontal(|ui| {
-                            ui.label("Couleur");
+                            ui.label(if kind.is_segment() { "Couleur" } else { "Bord" });
                             color_edit(ui, &mut it.color);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Épaisseur");
+                            ui.label(if kind.is_segment() { "Épaisseur" } else { "Épaisseur du bord" });
                             let min = if kind.is_segment() { 0.3 } else { 0.0 };
                             let mut pct = it.width * 100.0;
                             if ui.add(egui::Slider::new(&mut pct, min..=8.0).suffix(" %").max_decimals(1)).changed() {
@@ -479,15 +479,23 @@ impl App {
                             }
                         });
                         if matches!(kind, ThumbKind::Rect | ThumbKind::Ellipse) {
+                            // Background of the shape: a colour and its opacity (0 % = no background).
+                            let mut f = it.fill.unwrap_or([0, 0, 0, 0]);
                             ui.horizontal(|ui| {
-                                let mut has = it.fill.is_some();
-                                if ui.checkbox(&mut has, "Remplir").changed() {
-                                    it.fill = if has { Some([0, 0, 0, 160]) } else { None };
-                                }
-                                if let Some(f) = it.fill.as_mut() {
-                                    color_edit(ui, f);
+                                ui.label("Fond");
+                                let mut opaque = [f[0], f[1], f[2], 255];
+                                if color_edit(ui, &mut opaque) {
+                                    f = [opaque[0], opaque[1], opaque[2], if f[3] == 0 { 255 } else { f[3] }];
                                 }
                             });
+                            ui.horizontal(|ui| {
+                                ui.label("Opacité");
+                                let mut pct = (f[3] as f32 / 255.0 * 100.0).round();
+                                if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %").max_decimals(0)).on_hover_text("0 % : pas de fond, 100 % : fond plein").changed() {
+                                    f[3] = (pct / 100.0 * 255.0).round() as u8;
+                                }
+                            });
+                            it.fill = if f[3] == 0 && it.fill.is_none() { None } else { Some(f) };
                         }
                     }
                 }
