@@ -899,3 +899,48 @@ fn fonts_and_emojis_draw() {
     let old: TextStyle = serde_json::from_str(r#"{"text":"x","size":0.1,"color":[1,2,3,255],"background":false,"bg_color":[0,0,0,0],"shadow":true,"pos":"Center"}"#).unwrap();
     assert_eq!(old.font, FontChoice::Classique);
 }
+
+/// Importing a zip takes the photos out next to it (and nothing else, never outside), then imports them.
+#[test]
+fn zip_import_takes_photos_out() {
+    use std::io::Write;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let dir = std::env::temp_dir().join(format!("bobine-zip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 6, image::Rgba([0, 200, 0, 255])))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let zpath = dir.join("Mes photos.zip");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zpath).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        for name in ["Takeout/Album/b.png", "Takeout/Album/a.png", "Takeout/Album/a.png.json", "__MACOSX/._a.png", "../dehors.png"] {
+            z.start_file(name, o).unwrap();
+            z.write_all(if name.ends_with(".json") { b"{}" } else { &png }).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    let u = crate::unzip::extract(&zpath).unwrap();
+    assert_eq!(u.folder, dir.join("Mes photos"));
+    let names: Vec<String> = u.files.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["a.png", "b.png"]);
+    assert!(u.skipped >= 1, "the .json note is left out");
+    assert!(!dir.join("dehors.png").exists(), "nothing written outside the folder");
+    // Through the import button / drag and drop.
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.import_paths(vec![zpath.clone()]);
+    let start = std::time::Instant::now();
+    let mut t = 0.0;
+    while app.p.media.len() < 2 && start.elapsed().as_secs() < 10 {
+        t += 0.016;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.p.media.len(), 2);
+    assert!(app.p.media.iter().all(|m| m.kind == MediaKind::Image));
+    let _ = std::fs::remove_dir_all(&dir);
+}

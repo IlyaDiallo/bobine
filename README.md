@@ -20,6 +20,7 @@ les vidéos, le son et exporter).
 - Frise de montage aimantée, pistes vidéo, titres et son, option « Toutes les pistes »
   pour couper et supprimer sans désynchroniser le son et l'image
 - Aperçu des fichiers avant de les placer, écoute des sons, enregistrement au micro
+- Import direct des fichiers zip (par exemple des photos téléchargées) : pas besoin de les extraire
 - Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis
 - Sélection multiple (Ctrl + clic), copier / coller (Ctrl+C / Ctrl+V)

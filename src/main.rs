@@ -20,6 +20,7 @@ mod ui_inspector;
 mod ui_thumb;
 mod ui_panels;
 mod ui_timeline;
+mod unzip;
 
 use eframe::egui;
 

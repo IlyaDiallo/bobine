@@ -28,7 +28,8 @@ pub const WEAK: Color32 = Color32::from_rgb(150, 156, 168);
 pub enum Bg {
     Picked(Vec<PathBuf>),
     OpenPicked(Option<PathBuf>),
-    Probed(Vec<(PathBuf, Result<Media, String>, Option<RgbaImage>)>),
+    /// Files read, and messages about the zips opened on the way (text, is a warning).
+    Probed(Vec<(PathBuf, Result<Media, String>, Option<RgbaImage>)>, Vec<(String, bool)>),
     Thumb(u64, Option<RgbaImage>),
     Wave(u64, Option<Vec<u8>>),
     ThumbPicked(Option<PathBuf>, bool),
@@ -413,7 +414,7 @@ impl App {
     // ---------- media ----------
 
     pub fn import_dialog(&mut self) {
-        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "rawr"];
+        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "rawr", "zip"];
         let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
         let upper_refs: Vec<&str> = upper.iter().map(|s| s.as_str()).collect();
         exts.extend(upper_refs);
@@ -425,7 +426,7 @@ impl App {
         self.background(move || {
             let files = rfd::FileDialog::new()
                 .set_title("Choisissez vos vidéos, photos et sons")
-                .add_filter("Vidéos, photos et sons", &exts)
+                .add_filter("Vidéos, photos, sons et zip", &exts)
                 .add_filter("Tous les fichiers", &["*"])
                 .pick_files();
             Bg::Picked(files.unwrap_or_default())
@@ -460,8 +461,11 @@ impl App {
                         self.open_path(p);
                     }
                 }
-                Bg::Probed(results) => {
+                Bg::Probed(results, notes) => {
                     self.busy.retain(|b| b != "import");
+                    for (text, warn) in notes {
+                        self.toast(text, if warn { ToastKind::Warn } else { ToastKind::Success });
+                    }
                     self.finish_import(results);
                 }
                 Bg::ThumbPicked(file, background) => {
@@ -508,14 +512,40 @@ impl App {
         }
         self.busy.push("import".into());
         self.background(move || {
-            Bg::Probed(files.into_iter().map(|p| {
+            // Zips: take out the pictures, videos and sounds, then import those.
+            let mut notes = Vec::new();
+            let mut list = Vec::new();
+            for p in files {
+                if !crate::unzip::is_zip(&p) {
+                    list.push(p);
+                    continue;
+                }
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match crate::unzip::extract(&p) {
+                    Ok(u) if u.files.is_empty() => notes.push((format!("⚠ « {name} » ne contient ni photo, ni vidéo, ni son."), true)),
+                    Ok(u) => {
+                        let n = u.files.len();
+                        let folder = u.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let mut text = format!("📦 « {name} » : {n} fichier{} sorti{} du zip, rangé{} dans le dossier « {folder} ».", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" });
+                        if u.skipped > 0 {
+                            text.push_str(&format!(" {} autre{} fichier{} ignoré{} (ni photo, ni vidéo, ni son).", u.skipped, if u.skipped > 1 { "s" } else { "" }, if u.skipped > 1 { "s" } else { "" }, if u.skipped > 1 { "s" } else { "" }));
+                        }
+                        notes.push((text, false));
+                        list.extend(u.files);
+                    }
+                    Err(e) => notes.push((format!("⚠ « {name} » n'a pas pu être ouvert : {e}."), true)),
+                }
+            }
+            let files = list;
+            let results = files.into_iter().map(|p| {
                 let r = media::probe(&p);
                 let img = match &r {
                     Ok(m) if m.kind == MediaKind::Image => media::load_image(&p.to_string_lossy()),
                     _ => None,
                 };
                 (p, r, img)
-            }).collect())
+            }).collect();
+            Bg::Probed(results, notes)
         });
     }
 
