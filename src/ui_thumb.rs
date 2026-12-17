@@ -272,8 +272,13 @@ impl App {
                             q[1] += d;
                             guides.push((false, t));
                         }
+                        // Pictures and circles keep their proportions (Maj frees a circle into an oval).
+                        let shift = ui.input(|i| i.modifiers.shift);
                         let image_ratio = if orig.kind == ThumbKind::Image {
                             self.thumb_images.get(&orig.path).map(|i| i.height() as f32 / i.width().max(1) as f32 * 16.0 / 9.0)
+                        } else if orig.kind == ThumbKind::Ellipse && !shift {
+                            let w = (orig.b[0] - orig.a[0]).abs();
+                            (w > 1e-4).then(|| (orig.b[1] - orig.a[1]).abs() / w)
                         } else {
                             None
                         };
@@ -303,7 +308,7 @@ impl App {
                                     hi[1] = q[1];
                                 }
                             }
-                            // Pictures keep their proportions (height follows width).
+                            // Height follows width.
                             if let Some(r) = image_ratio {
                                 let h = (hi[0] - lo[0]).abs() * r;
                                 if which <= 1 {
@@ -424,7 +429,7 @@ impl App {
                 if ui.button("⬜ Rectangle").clicked() {
                     new_id = add(doc, ThumbKind::Rect);
                 }
-                if ui.button("⭕ Cercle").clicked() {
+                if ui.button("⭕ Cercle").on_hover_text("Un cercle qui reste rond. Maintenez Maj en tirant un coin pour en faire un ovale.").clicked() {
                     new_id = add(doc, ThumbKind::Ellipse);
                 }
                 if new_id.is_some() {
@@ -471,7 +476,7 @@ impl App {
                             color_edit(ui, &mut it.color);
                         });
                         ui.horizontal(|ui| {
-                            ui.label(if kind.is_segment() { "Épaisseur" } else { "Épaisseur du bord" });
+                            ui.label("Épaisseur");
                             let min = if kind.is_segment() { 0.3 } else { 0.0 };
                             let mut pct = it.width * 100.0;
                             if ui.add(egui::Slider::new(&mut pct, min..=8.0).suffix(" %").max_decimals(1)).changed() {

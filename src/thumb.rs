@@ -68,6 +68,8 @@ impl ThumbItem {
             ThumbKind::Arrow => ([0.30, 0.65], [0.62, 0.40]),
             ThumbKind::Line => ([0.25, 0.80], [0.75, 0.80]),
             ThumbKind::Text => ([0.06, 0.08], [0.6, 0.25]),
+            // A true circle on a 16:9 picture: as many pixels high as wide.
+            ThumbKind::Ellipse => ([0.40, 0.5 - 0.1 * 16.0 / 9.0], [0.60, 0.5 + 0.1 * 16.0 / 9.0]),
             _ => ([0.35, 0.30], [0.65, 0.70]),
         };
         ThumbItem {

@@ -857,3 +857,10 @@ fn thumbnail_editor_snaps_to_edges() {
     let back = app.p.thumbnail.as_ref().unwrap().items.iter().find(|i| i.id == id).map(|i| i.a[0]);
     assert!(back.map(|x| (x - it.a[0]).abs() < 1e-6).unwrap_or(true));
 }
+
+#[test]
+fn new_circle_is_round_on_16_9() {
+    let it = crate::thumb::ThumbItem::new(1, crate::thumb::ThumbKind::Ellipse);
+    let (w, h) = ((it.b[0] - it.a[0]) * 1280.0, (it.b[1] - it.a[1]) * 720.0);
+    assert!((w - h).abs() < 0.5, "{w} × {h} pixels");
+}
