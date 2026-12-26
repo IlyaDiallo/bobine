@@ -238,7 +238,29 @@ impl App {
                         }
                         ui.checkbox(&mut c.muted, "Muet");
                     });
-                    ui.label(RichText::new("Le son est mixé dans la vidéo exportée (l'aperçu est muet).").small().color(WEAK));
+                });
+            }
+            if media.has_audio && s.enabled(Feature::Voice) {
+                section(ui, "🎤 Voix", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Hauteur");
+                        ui.add(
+                            egui::Slider::new(&mut c.pitch, -12.0..=12.0)
+                                .step_by(0.5)
+                                .custom_formatter(|v, _| if v.abs() < 0.05 { "normale".into() } else { format!("{v:+.1} demi-tons") }),
+                        )
+                        .on_hover_text("Plus haut : voix plus aiguë. Plus bas : voix plus grave. La vitesse ne change pas.\n12 demi-tons = une octave.");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, v) in [("Grave", -4.0), ("Normale", 0.0), ("Aiguë", 4.0)] {
+                            if ui.selectable_label((c.pitch - v).abs() < 0.05, label).clicked() {
+                                c.pitch = v;
+                            }
+                        }
+                    });
+                    ui.add_enabled(c.pitch.abs() >= 0.05, egui::Checkbox::new(&mut c.pitch_voice_only, "Seulement la voix"))
+                        .on_hover_text("Change surtout la voix et laisse le reste du son (musique, ambiance) tel quel. Résultat approximatif : il marche mieux avec une voix bien au centre et une musique en stéréo.");
+                    ui.label(RichText::new("Le changement s'entend à la lecture et dans la vidéo exportée.").small().color(WEAK));
                 });
             }
             if s.enabled(Feature::Fades) {

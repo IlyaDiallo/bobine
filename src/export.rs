@@ -212,12 +212,57 @@ pub fn audio_graph(p: &Project, start: f64, end: f64, first: usize) -> (Vec<Stri
             let st = (c.duration() - c.fade_out - skip_out).max(0.0);
             chain += &format!(",afade=t=out:st={:.3}:d={:.3}", st, c.fade_out.min(c.duration() - skip_out));
         }
-        chain += &format!(",aformat=sample_rates=48000:channel_layouts=stereo,adelay={delay}|{delay}[a{input}]");
+        chain += ",aformat=sample_rates=48000:channel_layouts=stereo";
+        let n = input;
+        if c.pitch.abs() >= 0.05 {
+            let shift = pitch_filter(c.pitch);
+            if c.pitch_voice_only {
+                // The voice sits in the middle of the sound and in the 120–6000 Hz band: that part is
+                // taken out, changed, and put back over the rest (left exactly as it was).
+                chain += &format!(
+                    ",asplit=2[po{n}][pm{n}];\
+                     [pm{n}]pan=mono|c0=0.5*c0+0.5*c1,highpass=f=120,highpass=f=120,lowpass=f=6000,lowpass=f=6000,asplit=2[pb{n}][pv{n}];\
+                     [po{n}][pb{n}]amerge=inputs=2,pan=stereo|c0=c0-c2|c1=c1-c2[pr{n}];\
+                     [pv{n}]{shift},pan=stereo|c0=c0|c1=c0[ps{n}];\
+                     [pr{n}][ps{n}]amix=inputs=2:normalize=0:duration=first"
+                );
+            } else {
+                chain += &format!(",{shift}");
+            }
+            chain += ",aformat=sample_rates=48000:channel_layouts=stereo";
+        }
+        chain += &format!(",adelay={delay}|{delay}[a{input}]");
         filters.push(chain);
         labels.push(format!("[a{input}]"));
         input += 1;
     }
     (inputs, filters, labels)
+}
+
+/// FFmpeg's best pitch changer, when this copy of FFmpeg has it.
+fn has_rubberband() -> bool {
+    static R: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *R.get_or_init(|| {
+        let Some(t) = crate::media::tools() else { return false };
+        crate::media::command(&t.ffmpeg)
+            .args(["-hide_banner", "-filters"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split_whitespace().nth(1) == Some("rubberband")))
+            .unwrap_or(false)
+    })
+}
+
+/// Change the pitch by `semitones` without changing the speed.
+pub fn pitch_filter(semitones: f32) -> String {
+    let f = 2f64.powf(semitones.clamp(-12.0, 12.0) as f64 / 12.0);
+    if has_rubberband() {
+        format!("rubberband=pitch={f:.5}:pitchq=quality")
+    } else {
+        // Play faster or slower (pitch moves), then bring the speed back.
+        format!("asetrate={:.0},aresample=48000,atempo={:.5}", 48000.0 * f, 1.0 / f)
+    }
 }
 
 /// Mix the labelled sounds into [aout]. The timestamps are rebuilt from the sample count:

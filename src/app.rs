@@ -1182,6 +1182,12 @@ impl App {
             if after.look != before.look {
                 o.look = after.look.clone();
             }
+            if after.pitch != before.pitch {
+                o.pitch = after.pitch;
+            }
+            if after.pitch_voice_only != before.pitch_voice_only {
+                o.pitch_voice_only = after.pitch_voice_only;
+            }
             if style_changed {
                 if let (Some(dst), Some(src)) = (o.text.as_mut(), after.text.as_ref()) {
                     let text = std::mem::take(&mut dst.text);

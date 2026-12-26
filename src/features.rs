@@ -56,10 +56,11 @@ pub enum Feature {
     Timecode,
     ExportAdvanced,
     Thumbnail,
+    Voice,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 19] = [
+    pub const ALL: [Feature; 20] = [
         Feature::Looks,
         Feature::Titles,
         Feature::Fades,
@@ -79,13 +80,14 @@ impl Feature {
         Feature::Timecode,
         Feature::ExportAdvanced,
         Feature::Thumbnail,
+        Feature::Voice,
     ];
 
     pub fn level(self) -> Level {
         use Feature::*;
         match self {
             Looks | Titles | Fades => Level::Beginner,
-            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail => Level::Intermediate,
+            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail | Voice => Level::Intermediate,
             _ => Level::Expert,
         }
     }
@@ -112,6 +114,7 @@ impl Feature {
             Timecode => "Affichage image par image",
             ExportAdvanced => "Réglages d'export détaillés",
             Thumbnail => "Vignette de la vidéo",
+            Voice => "Voix plus grave ou plus aiguë",
         }
     }
 
@@ -137,6 +140,7 @@ impl Feature {
             Timecode => "⏱",
             ExportAdvanced => "⚙",
             Thumbnail => "🖼",
+            Voice => "🎤",
         }
     }
 
@@ -162,6 +166,7 @@ impl Feature {
             Timecode => "Temps au format hh:mm:ss:images et déplacement image par image.",
             ExportAdvanced => "Choisissez codec, débit, résolution et cadence.",
             Thumbnail => "Créez l'image d'aperçu de la vidéo (16:9) : fond, textes, images, flèches et formes.",
+            Voice => "Changez la hauteur d'une voix sans changer sa vitesse, si possible sans toucher au reste du son.",
         }
     }
 }

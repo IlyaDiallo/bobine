@@ -353,6 +353,12 @@ pub struct Clip {
     pub text: Option<TextStyle>,
     #[serde(default)]
     pub look: Option<String>,
+    /// Voice pitch, in semitones (+ higher, − lower), without changing the speed.
+    #[serde(default)]
+    pub pitch: f32,
+    /// Change the pitch of the voice only (approximately), leaving the rest of the sound as it is.
+    #[serde(default)]
+    pub pitch_voice_only: bool,
 }
 
 impl Clip {
@@ -564,6 +570,8 @@ impl Project {
             filters: Vec::new(),
             text: if m.kind == MediaKind::Title { Some(TextStyle::default()) } else { None },
             look: None,
+            pitch: 0.0,
+            pitch_voice_only: false,
         })
     }
 

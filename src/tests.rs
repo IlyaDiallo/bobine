@@ -1212,3 +1212,62 @@ fn window_preview_in_background_follows_playback() {
     assert!(app.last_frame.as_ref().unwrap().width() < w0, "lighter picture while playing");
     app.playing = false;
 }
+
+/// Voice pitch: an octave up doubles the frequency without changing the length; "only the voice"
+/// leaves the sides of the stereo sound untouched (needs FFmpeg).
+#[test]
+#[ignore]
+fn voice_pitch_changes_without_speed() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-pitch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("voix.wav");
+    // Centre: 440 Hz ("voice"); sides: 300 Hz in opposite phase (no centre part).
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*440*t)+0.2*sin(2*PI*300*t)|0.3*sin(2*PI*440*t)-0.2*sin(2*PI*300*t):s=48000:d=2"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let mut p = Project::new(Format::Landscape);
+    let m = crate::media::probe(&src).unwrap();
+    let id = p.add_media(m);
+    let c = p.make_clip(id, crate::model::MAIN_TRACK, 0.0).unwrap();
+    let cid = p.insert_clip(c);
+    // Frequency of a signal from its zero crossings.
+    let freq = |s: &[f32]| {
+        let body = &s[4800..s.len() - 4800];
+        let z = body.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        z as f64 / 2.0 / (body.len() as f64 / 48000.0)
+    };
+    let render = |p: &Project| -> (Vec<f32>, Vec<f32>) {
+        let (inputs, mut filters, labels) = crate::export::audio_graph(p, 0.0, 2.0, 0);
+        filters.push(crate::export::mix_filter(&labels));
+        let mut cmd = std::process::Command::new(&tools.ffmpeg);
+        cmd.args(["-v", "error"]);
+        for i in inputs {
+            cmd.args(["-i", &i]);
+        }
+        let out = cmd.args(["-filter_complex", &filters.join(";"), "-map", "[aout]", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let v: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let mid: Vec<f32> = v.chunks_exact(2).map(|s| s[0] + s[1]).collect();
+        let side: Vec<f32> = v.chunks_exact(2).map(|s| s[0] - s[1]).collect();
+        (mid, side)
+    };
+    let (mid, side) = render(&p);
+    eprintln!("normal: centre {:.0} Hz, sides {:.0} Hz, {} samples", freq(&mid), freq(&side), mid.len());
+    p.clip_mut(cid).unwrap().pitch = 12.0;
+    let (mid, side) = render(&p);
+    eprintln!("+12 all: centre {:.0} Hz, sides {:.0} Hz, {} samples", freq(&mid), freq(&side), mid.len());
+    assert!((freq(&mid) - 880.0).abs() < 25.0, "centre an octave up");
+    assert!((freq(&side) - 600.0).abs() < 25.0, "sides an octave up too");
+    assert!((mid.len() as f64 / 48000.0 - 2.0).abs() < 0.1, "same length");
+    p.clip_mut(cid).unwrap().pitch_voice_only = true;
+    let (mid, side) = render(&p);
+    eprintln!("+12 voice only: centre {:.0} Hz, sides {:.0} Hz, {} samples", freq(&mid), freq(&side), mid.len());
+    assert!((freq(&mid) - 880.0).abs() < 40.0, "voice an octave up");
+    assert!((freq(&side) - 300.0).abs() < 10.0, "the rest unchanged");
+    assert!((mid.len() as f64 / 48000.0 - 2.0).abs() < 0.1, "same length");
+    let _ = std::fs::remove_dir_all(&dir);
+}
