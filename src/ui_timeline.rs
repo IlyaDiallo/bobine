@@ -567,6 +567,9 @@ impl App {
             if c.muted {
                 badges += "🔇";
             }
+            if c.zoom.is_some() {
+                badges += "🔍";
+            }
             if !badges.is_empty() {
                 clip_p.text(pos2(cr.right() - 4.0, cr.top() + 2.0), Align2::RIGHT_TOP, badges, FontId::proportional(11.0), fg);
             }
@@ -637,6 +640,15 @@ impl App {
             }
             // Keyframes.
             if show_kf {
+                // Progressive zoom: a ramp from its start to its end, then flat (stays zoomed).
+                if let Some(z) = &c.zoom {
+                    let gx = |s: f64| to_x(c.start + (s - c.src_in) / c.speed).clamp(cr.left(), cr.right());
+                    let (xa, xb) = (gx(z.start), gx(z.end));
+                    let (lo, hi) = (cr.bottom() - 4.0, cr.bottom() - 14.0);
+                    let col = Color32::from_rgb(120, 200, 255);
+                    clip_p.line_segment([pos2(xa, lo), pos2(xb, hi)], Stroke::new(2.0, col));
+                    clip_p.line_segment([pos2(xb, hi), pos2(cr.right(), hi)], Stroke::new(2.0, col.gamma_multiply(0.6)));
+                }
                 for f in &c.filters {
                     for k in &f.keyframes {
                         let kx = to_x(c.start + k.0);

@@ -359,6 +359,37 @@ pub struct Clip {
     /// Change the pitch of the voice only (approximately), leaving the rest of the sound as it is.
     #[serde(default)]
     pub pitch_voice_only: bool,
+    /// Progressive zoom towards a point of the picture.
+    #[serde(default)]
+    pub zoom: Option<ZoomMove>,
+}
+
+/// "Zoom progressif": between `start` and `end` the picture grows smoothly up to `amount`,
+/// gliding towards `target`, then stays zoomed. Times are in the source file (seconds), so
+/// cutting or trimming the clip keeps the zoom where it was in the film.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ZoomMove {
+    pub start: f64,
+    pub end: f64,
+    pub amount: f32,
+    /// The point to zoom on, as fractions of the picture (0..1, from the top left).
+    pub target: [f32; 2],
+}
+
+impl ZoomMove {
+    /// Zoom factor and centre of the view (fractions of the picture) at source time `src_t`.
+    pub fn at(&self, src_t: f64) -> (f32, f32, f32) {
+        let p = if self.end <= self.start {
+            if src_t >= self.end { 1.0 } else { 0.0 }
+        } else {
+            ((src_t - self.start) / (self.end - self.start)).clamp(0.0, 1.0) as f32
+        };
+        let p = p * p * (3.0 - 2.0 * p);
+        let z = 1.0 + (self.amount.max(1.0) - 1.0) * p;
+        let half = 0.5 / z;
+        let c = |t: f32| (0.5 + (t - 0.5) * p).clamp(half, 1.0 - half);
+        (z, c(self.target[0]), c(self.target[1]))
+    }
 }
 
 impl Clip {
@@ -572,6 +603,7 @@ impl Project {
             look: None,
             pitch: 0.0,
             pitch_voice_only: false,
+            zoom: None,
         })
     }
 

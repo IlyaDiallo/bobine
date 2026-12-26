@@ -1293,6 +1293,7 @@ fn welcome_recent_project_cards_open_projects() {
     let ctx = egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
     let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None; // a real recovery copy on this computer would ask its question first
     app.s.recent = paths.clone();
     app.s.recent.push("/nulle/part/disparu.bobine".into());
     let mut t = 0.0;
@@ -1366,4 +1367,77 @@ fn separate_sound_puts_it_on_a_sound_track() {
     app.do_undo();
     assert_eq!(app.p.clips.len(), clips_before);
     assert!(!app.p.clip(v).unwrap().muted);
+}
+
+/// Progressive zoom: smooth from start to end, towards the chosen point, then stays zoomed;
+/// cutting the clip keeps it in place; the point is chosen with a click in the player.
+#[test]
+fn progressive_zoom_moves_towards_the_point() {
+    use crate::model::ZoomMove;
+    use eframe::egui;
+    let z = ZoomMove { start: 2.0, end: 4.0, amount: 2.0, target: [0.25, 0.25] };
+    assert_eq!(z.at(1.0), (1.0, 0.5, 0.5), "not zoomed before");
+    let (zm, cx, cy) = z.at(3.0);
+    assert!(zm > 1.2 && zm < 1.8 && cx < 0.5 && cy < 0.5, "half way");
+    assert_eq!(z.at(9.0), (2.0, 0.25, 0.25), "stays zoomed on the point");
+    assert_eq!(ZoomMove { target: [0.0, 1.0], ..z.clone() }.at(9.0), (2.0, 0.25, 0.75), "never shows outside the picture");
+
+    // Picture: top-left quarter red, the rest blue.
+    let mut p = Project::new(Format::Landscape);
+    p.width = 320;
+    p.height = 180;
+    let m = p.add_media(Media { id: 0, name: "photo".into(), path: Some("/tmp/x.png".into()), kind: MediaKind::Image, duration: 3600.0, duration_known: true, width: 320, height: 180, has_audio: false, color: [0; 4] });
+    let mut c = p.make_clip(m, crate::model::MAIN_TRACK, 0.0).unwrap();
+    c.src_out = 6.0;
+    c.zoom = Some(z.clone());
+    let cid = p.insert_clip(c);
+    let mut store = crate::media::MediaStore::new(TextRenderer::new());
+    store.images.insert(m, std::sync::Arc::new(image::RgbaImage::from_fn(320, 180, |x, y| if x < 160 && y < 90 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) })));
+    let text = TextRenderer::new();
+    let red = |px: image::Rgba<u8>| px[0] > 200 && px[2] < 60;
+    let before = render::render_frame(&p, 1.0, 320, 180, &mut store, &text);
+    assert!(!red(*before.get_pixel(240, 135)) && red(*before.get_pixel(80, 45)));
+    let after = render::render_frame(&p, 5.0, 320, 180, &mut store, &text);
+    assert!(red(*after.get_pixel(240, 135)) && red(*after.get_pixel(20, 20)), "the red quarter fills the picture");
+    // Cutting during the zoom changes nothing to what is seen.
+    let mid = render::render_frame(&p, 3.0, 320, 180, &mut store, &text);
+    p.split(cid, 2.5).unwrap();
+    let mid2 = render::render_frame(&p, 3.0, 320, 180, &mut store, &text);
+    assert_eq!(mid.as_raw(), mid2.as_raw(), "same picture after cutting the clip");
+
+    // Choosing the point with a click in the player.
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Expert), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let vid = app.p.clips.iter().find(|c| c.track == crate::model::MAIN_TRACK).unwrap().id;
+    app.p.clip_mut(vid).unwrap().zoom = Some(ZoomMove { start: 0.0, end: 1.0, amount: 2.0, target: [0.5, 0.5] });
+    app.recovery = None;
+    app.sel = Some(vid);
+    app.zoom_pick = true;
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..4 {
+        step(&mut app, vec![]);
+    }
+    let r = app.test_rects.iter().find(|(n, _)| n == "player_image").map(|x| x.1).expect("picture shown for choosing");
+    let at = egui::pos2(r.left() + r.width() * 0.3, r.top() + r.height() * 0.2);
+    let btn = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(at)]);
+    step(&mut app, vec![btn(true)]);
+    step(&mut app, vec![btn(false)]);
+    step(&mut app, vec![]);
+    let tg = app.p.clip(vid).unwrap().zoom.as_ref().unwrap().target;
+    assert!((tg[0] - 0.3).abs() < 0.02 && (tg[1] - 0.2).abs() < 0.02, "point chosen where clicked, got {tg:?}");
+    assert!(!app.zoom_pick && !app.playing, "click used for the point, not for playing");
 }

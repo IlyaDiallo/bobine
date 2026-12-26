@@ -416,6 +416,7 @@ pub fn import(path: &Path) -> Result<ImportReport, String> {
                 look: None,
                 pitch: 0.0,
                 pitch_voice_only: false,
+                zoom: None,
             };
             if let Some(st) = entry_text {
                 // Text over a regular clip: keep the clip, and put the text above it on a titles track.

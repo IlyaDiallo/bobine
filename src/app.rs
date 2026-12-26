@@ -172,6 +172,8 @@ pub struct App {
     /// Automatic update: its progress, whether to install it now (and restart), what was said.
     pub upd: Option<Arc<std::sync::Mutex<crate::updater::UpdState>>>,
     pub update_now: bool,
+    /// Choosing the zoom's target point with a click in the player.
+    pub zoom_pick: bool,
     /// The selected title as it was when chosen: once it changes, its settings become the defaults.
     title_watch: Option<(u64, TitleDefaults)>,
     title_defaults_unsaved: bool,
@@ -302,6 +304,7 @@ impl App {
             ff_install: None,
             upd: None,
             update_now: false,
+            zoom_pick: false,
             title_watch: None,
             title_defaults_unsaved: false,
             upd_manual: false,
@@ -2072,7 +2075,9 @@ impl App {
         let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)), lively && self.pv.is_some());
         let t = self.cur_time();
         let frame_idx = (t * self.p.fps).floor() as i64;
-        let key = (self.rev, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
+        // While choosing the zoom's point, the selected clip is shown without its zoom.
+        let picking = self.zoom_pick && self.mode == PlayerMode::Project && self.sel.and_then(|id| self.p.clip(id)).is_some_and(|c| c.zoom.is_some());
+        let key = (self.rev * 2 + picking as u64, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
         // Pictures made in the background since last time.
         if let Some(d) = self.pv.as_ref().and_then(|w| w.latest()) {
             let ci = egui::ColorImage::from_rgba_unmultiplied([d.img.width() as usize, d.img.height() as usize], d.img.as_raw());
@@ -2108,10 +2113,16 @@ impl App {
                 None => (None, t),
             }
         } else {
-            let fresh = self.pv_project.as_ref().filter(|(r, _)| *r == self.rev).map(|(_, p)| p.clone());
+            let fresh = self.pv_project.as_ref().filter(|(r, _)| *r == key.0).map(|(_, p)| p.clone());
             let p = fresh.unwrap_or_else(|| {
-                let p = Arc::new(self.p.clone());
-                self.pv_project = Some((self.rev, p.clone()));
+                let mut copy = self.p.clone();
+                if picking {
+                    if let Some(c) = self.sel.and_then(|id| copy.clip_mut(id)) {
+                        c.zoom = None;
+                    }
+                }
+                let p = Arc::new(copy);
+                self.pv_project = Some((key.0, p.clone()));
                 p
             });
             (Some(p), t)

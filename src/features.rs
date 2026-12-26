@@ -57,10 +57,11 @@ pub enum Feature {
     ExportAdvanced,
     Thumbnail,
     Voice,
+    ZoomIn,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 20] = [
+    pub const ALL: [Feature; 21] = [
         Feature::Looks,
         Feature::Titles,
         Feature::Fades,
@@ -81,13 +82,14 @@ impl Feature {
         Feature::ExportAdvanced,
         Feature::Thumbnail,
         Feature::Voice,
+        Feature::ZoomIn,
     ];
 
     pub fn level(self) -> Level {
         use Feature::*;
         match self {
             Looks | Titles | Fades => Level::Beginner,
-            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail | Voice => Level::Intermediate,
+            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail | Voice | ZoomIn => Level::Intermediate,
             _ => Level::Expert,
         }
     }
@@ -115,6 +117,7 @@ impl Feature {
             ExportAdvanced => "Réglages d'export détaillés",
             Thumbnail => "Vignette de la vidéo",
             Voice => "Voix plus grave ou plus aiguë",
+            ZoomIn => "Zoom progressif",
         }
     }
 
@@ -141,6 +144,7 @@ impl Feature {
             ExportAdvanced => "⚙",
             Thumbnail => "🖼",
             Voice => "🎤",
+            ZoomIn => "🔍",
         }
     }
 
@@ -167,6 +171,7 @@ impl Feature {
             ExportAdvanced => "Choisissez codec, débit, résolution et cadence.",
             Thumbnail => "Créez l'image d'aperçu de la vidéo (16:9) : fond, textes, images, flèches et formes.",
             Voice => "Changez la hauteur d'une voix sans changer sa vitesse, si possible sans toucher au reste du son.",
+            ZoomIn => "Zoomez en douceur sur un point de l'image (un visage…) pendant un passage du clip.",
         }
     }
 }

@@ -350,7 +350,14 @@ pub fn render_frame(p: &Project, t: f64, w: u32, h: u32, src: &mut dyn FrameSour
                     frame = Arc::new(render_title(&style, w, h, text));
                     Source::Image(&frame)
                 }
-                _ => match src.frame(media, clip, src_t, w, h) {
+                _ => match {
+                    // Zooming in: read the video bigger (up to its own size) so the zoom stays sharp.
+                    let k = match (&clip.zoom, media.kind) {
+                        (Some(z), MediaKind::Video) if media.width > w => z.amount.clamp(1.0, 3.0).min(media.width as f32 / w as f32),
+                        _ => 1.0,
+                    };
+                    src.frame(media, clip, src_t, (w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
+                } {
                     Some(f) => {
                         frame = f;
                         Source::Image(&frame)
@@ -358,7 +365,8 @@ pub fn render_frame(p: &Project, t: f64, w: u32, h: u32, src: &mut dyn FrameSour
                     None => continue,
                 },
             };
-            draw_layer(&mut canvas, &mut layer, w, h, &source, clip, local, &lp);
+            let camera = clip.zoom.as_ref().map(|z| z.at(src_t)).filter(|c| c.0 > 1.0001);
+            draw_layer(&mut canvas, &mut layer, w, h, &source, clip, local, &lp, camera);
         }
     }
     let mut out = RgbaImage::new(w, h);
@@ -384,6 +392,7 @@ fn draw_layer(
     clip: &Clip,
     local: f64,
     lp: &LayerParams,
+    camera: Option<(f32, f32, f32)>,
 ) {
     let fv = |k: FilterKind| clip.filter_value(k, local);
     let zoom = fv(FilterKind::Zoom).max(0.01);
@@ -401,10 +410,17 @@ fn draw_layer(
     let (sin, cos) = (-rot).sin_cos();
 
     // 1) Resample the source into the layer buffer.
+    let (wf, hf) = (w as f32, h as f32);
     for y in 0..h {
         for x in 0..w {
-            let mut dx = x as f32 + 0.5 - cx;
-            let dy0 = y as f32 + 0.5 - cy;
+            let (mut px, mut py) = (x as f32 + 0.5, y as f32 + 0.5);
+            // Progressive zoom: look at a smaller part of the picture, around the camera centre.
+            if let Some((z, ccx, ccy)) = camera {
+                px = ((px / wf - 0.5) / z + ccx) * wf;
+                py = ((py / hf - 0.5) / z + ccy) * hf;
+            }
+            let mut dx = px - cx;
+            let dy0 = py - cy;
             let rx = dx * cos - dy0 * sin;
             let ry = dx * sin + dy0 * cos;
             dx = if mirror { -rx } else { rx };

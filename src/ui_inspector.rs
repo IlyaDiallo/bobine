@@ -17,6 +17,7 @@ enum Act {
     Filter,
     Transition,
     SeparateSound,
+    PlayZoom(f64),
 }
 
 fn filter_row(ui: &mut egui::Ui, f: &mut Filter, local: f64, inside: bool, kf: bool, fr: f64) -> bool {
@@ -269,6 +270,66 @@ impl App {
                     ui.label(RichText::new("Le changement s'entend à la lecture et dans la vidéo exportée.").small().color(WEAK));
                 });
             }
+            if s.enabled(Feature::ZoomIn) && media.kind.is_visual() {
+                section(ui, "🔍 Zoom progressif", |ui| {
+                    let dur = c.duration();
+                    let to_src = |c: &Clip, l: f64| c.src_in + l * c.speed;
+                    let to_local = |c: &Clip, s: f64| ((s - c.src_in) / c.speed).clamp(0.0, dur);
+                    match c.zoom.clone() {
+                        None => {
+                            ui.label(RichText::new("Rapprochez-vous en douceur d'un point de l'image (un visage…) pendant le clip.").small().color(WEAK));
+                            if ui.button("➕ Ajouter un zoom progressif").clicked() {
+                                let a = if inside { local } else { 0.0 }.min((dur - 0.5).max(0.0));
+                                let b = (a + 3.0).min(dur);
+                                c.zoom = Some(ZoomMove { start: to_src(&c, a), end: to_src(&c, b), amount: 2.0, target: [0.5, 0.4] });
+                                self.zoom_pick = true;
+                            }
+                        }
+                        Some(mut z) => {
+                            let (mut a, mut b) = (to_local(&c, z.start), to_local(&c, z.end));
+                            egui::Grid::new("zoom").num_columns(3).show(ui, |ui| {
+                                ui.label("Début");
+                                ui.add(egui::Slider::new(&mut a, 0.0..=dur).custom_formatter(|v, _| fmt_time(v)));
+                                if ui.small_button("📍").on_hover_text("À la ligne rouge").clicked() && inside {
+                                    a = local;
+                                }
+                                ui.end_row();
+                                ui.label("Fin");
+                                ui.add(egui::Slider::new(&mut b, 0.0..=dur).custom_formatter(|v, _| fmt_time(v)));
+                                if ui.small_button("📍").on_hover_text("À la ligne rouge").clicked() && inside {
+                                    b = local;
+                                }
+                                ui.end_row();
+                                ui.label("Grossissement");
+                                ui.add(egui::Slider::new(&mut z.amount, 1.1..=4.0).step_by(0.1).suffix(" ×"));
+                                ui.end_row();
+                            });
+                            if b < a + 0.1 {
+                                b = (a + 0.1).min(dur);
+                                a = a.min(b - 0.1).max(0.0);
+                            }
+                            z.start = to_src(&c, a);
+                            z.end = to_src(&c, b);
+                            let label = if self.zoom_pick { "🎯 Cliquez sur le point voulu dans le lecteur…" } else { "🎯 Choisir le point visé dans l'image" };
+                            if ui.selectable_label(self.zoom_pick, label).on_hover_text("Puis cliquez dans l'image du lecteur, par exemple sur un visage.").clicked() {
+                                self.zoom_pick = !self.zoom_pick;
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("▶ Voir le zoom").on_hover_text("Lit le passage du zoom").clicked() {
+                                    acts.push(Act::PlayZoom(c.start + (a - 1.0).max(0.0)));
+                                }
+                                if ui.button("🗑 Retirer le zoom").clicked() {
+                                    c.zoom = None;
+                                    self.zoom_pick = false;
+                                }
+                            });
+                            if c.zoom.is_some() {
+                                c.zoom = Some(z);
+                            }
+                        }
+                    }
+                });
+            }
             if s.enabled(Feature::Fades) {
                 section(ui, "🌗 Fondus", |ui| {
                     let maxf = (c.duration() * 0.5).min(5.0).max(0.0);
@@ -459,6 +520,13 @@ impl App {
                 Act::Look => self.milestone(|m| m.looks += 1),
                 Act::Filter => self.milestone(|m| m.filters += 1),
                 Act::Transition => self.milestone(|m| m.transitions += 1),
+                Act::PlayZoom(t) => {
+                    self.zoom_pick = false;
+                    self.t = t;
+                    if !self.playing {
+                        self.toggle_play();
+                    }
+                }
                 Act::SeparateSound => {
                     let sel = self.selection();
                     self.separate_sound(&sel);
