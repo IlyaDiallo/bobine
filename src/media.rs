@@ -344,11 +344,18 @@ struct Decoder {
 impl Decoder {
     fn open(path: &str, t: f64, w: u32, h: u32, fps: f64) -> Option<Decoder> {
         let tools = tools()?;
+        // Shrink first, then convert the colours: about twice as fast as the other way round in HD.
         let vf = format!(
-            "format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+            "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
         );
-        let mut child = crate::media::command(&tools.ffmpeg)
-            .args(["-v", "error", "-ss", &format!("{:.3}", t.max(0.0)), "-i", path, "-an", "-vf", &vf])
+        let mut cmd = crate::media::command(&tools.ffmpeg);
+        cmd.args(["-v", "error", "-nostdin"]);
+        // Windows: let the graphics card decode the video when it can (FFmpeg falls back on its own).
+        if cfg!(windows) {
+            cmd.args(["-hwaccel", "auto"]);
+        }
+        let mut child = cmd
+            .args(["-ss", &format!("{:.3}", t.max(0.0)), "-i", path, "-an", "-vf", &vf])
             .args(["-r", &format!("{fps}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -500,7 +507,11 @@ impl FrameSource for MediaStore {
                     let restart = match self.decoders.get(&clip.id) {
                         None => true,
                         Some(d) => {
-                            d.path != path || d.w != w || d.h != h || src_t < d.next_t - 1.5 * d.step || src_t > d.next_t + 1.0
+                            d.path != path
+                                || d.w != w
+                                || d.h != h
+                                || src_t < d.next_t - 1.5 * d.step
+                                || src_t > d.next_t + 1.0
                         }
                     };
                     if restart {

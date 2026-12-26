@@ -12,6 +12,7 @@ mod ffmpeg_install;
 mod mlt;
 mod media;
 mod model;
+mod preview;
 mod render;
 mod safety;
 mod thumb;

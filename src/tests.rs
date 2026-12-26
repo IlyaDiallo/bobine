@@ -1109,3 +1109,106 @@ fn new_title_reuses_last_title_settings() {
     app.s.title_defaults = None;
     app.s.save();
 }
+
+/// The background preview: newest request wins, pictures arrive without the window waiting.
+#[test]
+fn preview_worker_makes_pictures_in_background() {
+    use crate::preview::*;
+    use std::sync::Arc;
+    let mut p = Project::new(Format::Landscape);
+    let m = p.add_media(Media { id: 0, name: "mire".into(), path: None, kind: MediaKind::TestPattern, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0, 0, 0, 255] });
+    let c = p.make_clip(m, crate::model::MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    let p = Arc::new(p);
+    let w = Worker::start(TextRenderer::new(), None);
+    let start = std::time::Instant::now();
+    for n in 0..20 {
+        w.request(Request { project: p.clone(), key: (1, n, false, None, 320, 180), t: n as f64 / 25.0, playing: true, generation: 0 });
+    }
+    assert!(start.elapsed().as_millis() < 50, "asking never waits");
+    let mut got = None;
+    while start.elapsed().as_secs() < 5 {
+        if let Some(d) = w.latest() {
+            got = Some(d);
+            if got.as_ref().unwrap().key.1 == 19 {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let d = got.expect("a picture arrived");
+    assert_eq!(d.key.1, 19, "the newest request is the one made");
+    assert_eq!((d.img.width(), d.img.height()), (320, 180));
+    assert!(d.img.get_pixel(10, 10)[3] == 255, "picture drawn");
+}
+
+/// Reading a real HD film for the preview: playback speed and jump time (needs FFmpeg).
+#[test]
+#[ignore]
+fn preview_reads_hd_film_fast_enough() {
+    use crate::render::FrameSource;
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-scrub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("film.mp4");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30", "-t", "20", "-c:v", "libx264", "-g", "120", "-pix_fmt", "yuv420p"])
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success());
+    let m = crate::media::probe(&f).unwrap();
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(m);
+    let c = p.make_clip(id, crate::model::MAIN_TRACK, 0.0).unwrap();
+    let media = p.media(id).unwrap().clone();
+    let mut store = crate::media::MediaStore::new(TextRenderer::new());
+    store.fps = 25.0;
+    let start = std::time::Instant::now();
+    for k in 0..12 {
+        assert!(store.frame(&media, &c, (k * 7 % 19) as f64 + 0.5, 480, 270).is_some());
+    }
+    let jump = start.elapsed().as_secs_f64() / 12.0;
+    let start = std::time::Instant::now();
+    for n in 0..125 {
+        assert!(store.frame(&media, &c, 2.0 + n as f64 / 25.0, 480, 270).is_some());
+    }
+    let play = start.elapsed().as_secs_f64();
+    eprintln!("jump {jump:.3}s, 5 s of playback read in {play:.2}s");
+    assert!(play < 5.0, "faster than real time");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window with the background preview: the picture arrives and follows playback.
+#[test]
+fn window_preview_in_background_follows_playback() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.pv = Some(crate::preview::Worker::start(TextRenderer::new(), None));
+    let mut t = 0.0;
+    let wait_picture = |app: &mut crate::app::App, t: &mut f64| {
+        let start = std::time::Instant::now();
+        let before = app.last_frame.clone();
+        while start.elapsed().as_secs() < 5 {
+            *t += 0.016;
+            frame_at(app, &ctx, 1440.0, 880.0, *t);
+            if app.last_frame.is_some() && app.last_frame.as_ref().map(|a| std::sync::Arc::as_ptr(a)) != before.as_ref().map(|b| std::sync::Arc::as_ptr(b)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    };
+    assert!(wait_picture(&mut app, &mut t), "first picture arrives");
+    let w0 = app.last_frame.as_ref().unwrap().width();
+    app.t = 6.0;
+    let ok = wait_picture(&mut app, &mut t);
+    assert!(ok, "a new picture after moving the red line");
+    assert_eq!(app.last_frame.as_ref().unwrap().width(), w0);
+    app.playing = true;
+    assert!(wait_picture(&mut app, &mut t), "picture while playing");
+    assert!(app.last_frame.as_ref().unwrap().width() < w0, "lighter picture while playing");
+    app.playing = false;
+}

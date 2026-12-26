@@ -143,8 +143,13 @@ pub struct App {
     pub wave_tried: HashSet<u64>,
     thumb_tried: HashSet<u64>,
     preview: Option<TextureHandle>,
-    last_key: Option<(u64, i64, bool, Option<u64>, u32, u32)>,
-    pub last_frame: Option<RgbaImage>,
+    last_key: Option<crate::preview::FrameKey>,
+    pub last_frame: Option<Arc<RgbaImage>>,
+    /// Makes the preview pictures in the background (none in screenshot mode and tests: drawn directly).
+    pub(crate) pv: Option<crate::preview::Worker>,
+    pv_project: Option<(u64, Arc<Project>)>,
+    /// Changes when the video readers must restart.
+    media_gen: u64,
 
     pub right_tab: RightTab,
     pub export: ExportUi,
@@ -252,7 +257,7 @@ impl App {
             snap_line: None,
             ctx_clip: None,
             ctx_track: None,
-            store: MediaStore::new(text),
+            store: MediaStore::new(text.clone()),
             thumbs: HashMap::new(),
             waves: HashMap::new(),
             wave_tried: HashSet::new(),
@@ -260,6 +265,9 @@ impl App {
             preview: None,
             last_key: None,
             last_frame: None,
+            pv: if cfg!(test) || opts.screenshot.is_some() { None } else { Some(crate::preview::Worker::start(text.clone(), Some(egui_ctx.clone()))) },
+            pv_project: None,
+            media_gen: 0,
             right_tab: RightTab::Clip,
             export: ExportUi {
                 open: false,
@@ -679,6 +687,7 @@ impl App {
         if minimized {
             self.playing = false;
             self.store.reset_video_cache();
+            self.media_gen += 1;
         }
         if self.dirty && self.rev != self.autosaved_rev && self.now - self.last_autosave > 20.0 {
             if let Ok(json) = serde_json::to_string(&self.p) {
@@ -890,6 +899,7 @@ impl App {
                 self.ff_install = None;
                 if media::refresh_tools().is_some() {
                     self.store.reset_video_cache();
+                    self.media_gen += 1;
                     self.thumbs.clear();
                     self.thumb_tried.clear();
                     self.wave_tried.clear();
@@ -1965,42 +1975,75 @@ impl App {
 
     /// Render the preview picture when something changed.
     pub fn update_preview(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
-        let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)));
+        // Playing or dragging on the timeline: a lighter picture, quicker to make.
+        let dragging = self.drag.is_some();
+        let lively = self.playing || dragging;
+        let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)), lively && self.pv.is_some());
         let t = self.cur_time();
         let frame_idx = (t * self.p.fps).floor() as i64;
         let key = (self.rev, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
-        if self.last_key != Some(key) || self.preview.is_none() {
-            self.last_key = Some(key);
-            self.store.fps = self.p.fps;
-            let text = self.store.text.clone();
-            let img = if self.mode == PlayerMode::Source {
-                match self.src_media.and_then(|id| self.p.media(id)).cloned() {
-                    Some(m) => {
-                        let mut tp = Project::new(self.p.format);
-                        tp.width = pw;
-                        tp.height = ph;
-                        tp.media.push(m.clone());
-                        if let Some(mut c) = tp.make_clip(m.id, MAIN_TRACK, 0.0) {
-                            c.src_out = m.duration;
-                            if m.kind == MediaKind::Title {
-                                c.text = Some(TextStyle::default());
-                            }
-                            tp.clips.push(c);
-                        }
-                        render::render_frame(&tp, t.min(m.duration - 1e-3).max(0.0), pw, ph, &mut self.store, &text)
-                    }
-                    None => RgbaImage::new(pw, ph),
-                }
-            } else {
-                render::render_frame(&self.p, t, pw, ph, &mut self.store, &text)
-            };
-            self.store.prune();
-            let ci = egui::ColorImage::from_rgba_unmultiplied([pw as usize, ph as usize], img.as_raw());
+        // Pictures made in the background since last time.
+        if let Some(d) = self.pv.as_ref().and_then(|w| w.latest()) {
+            let ci = egui::ColorImage::from_rgba_unmultiplied([d.img.width() as usize, d.img.height() as usize], d.img.as_raw());
             match &mut self.preview {
                 Some(tex) => tex.set(ci, TextureOptions::LINEAR),
                 None => self.preview = Some(ctx.load_texture("preview", ci, TextureOptions::LINEAR)),
             }
-            self.last_frame = Some(img);
+            self.last_frame = Some(d.img);
+        }
+        if self.last_key == Some(key) && (self.preview.is_some() || self.pv.is_some()) {
+            return self.preview.clone();
+        }
+        self.last_key = Some(key);
+        self.store.fps = self.p.fps;
+        // The project to draw (the file preview is a small project holding just that file).
+        let (project, t) = if self.mode == PlayerMode::Source {
+            match self.src_media.and_then(|id| self.p.media(id)).cloned() {
+                Some(m) => {
+                    let mut tp = Project::new(self.p.format);
+                    tp.width = pw;
+                    tp.height = ph;
+                    tp.fps = self.p.fps;
+                    tp.media.push(m.clone());
+                    if let Some(mut c) = tp.make_clip(m.id, MAIN_TRACK, 0.0) {
+                        c.src_out = m.duration;
+                        if m.kind == MediaKind::Title {
+                            c.text = Some(TextStyle::default());
+                        }
+                        tp.clips.push(c);
+                    }
+                    (Some(Arc::new(tp)), t.min(m.duration - 1e-3).max(0.0))
+                }
+                None => (None, t),
+            }
+        } else {
+            let fresh = self.pv_project.as_ref().filter(|(r, _)| *r == self.rev).map(|(_, p)| p.clone());
+            let p = fresh.unwrap_or_else(|| {
+                let p = Arc::new(self.p.clone());
+                self.pv_project = Some((self.rev, p.clone()));
+                p
+            });
+            (Some(p), t)
+        };
+        match (&self.pv, project) {
+            (Some(w), Some(project)) => {
+                w.request(crate::preview::Request { project, key, t, playing: self.playing, generation: self.media_gen });
+            }
+            (_, project) => {
+                // Screenshot mode and tests: drawn right away.
+                let text = self.store.text.clone();
+                let img = match project {
+                    Some(p) => render::render_frame(&p, t, pw, ph, &mut self.store, &text),
+                    None => RgbaImage::new(pw, ph),
+                };
+                self.store.prune();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([pw as usize, ph as usize], img.as_raw());
+                match &mut self.preview {
+                    Some(tex) => tex.set(ci, TextureOptions::LINEAR),
+                    None => self.preview = Some(ctx.load_texture("preview", ci, TextureOptions::LINEAR)),
+                }
+                self.last_frame = Some(Arc::new(img));
+            }
         }
         self.preview.clone()
     }
@@ -2080,12 +2123,13 @@ impl App {
     }
 }
 
-pub fn preview_size(p: &Project, mode: PlayerMode, m: Option<&Media>) -> (u32, u32) {
+/// Size of the preview picture; `lively` (playing, dragging): a lighter one, quicker to make.
+pub fn preview_size(p: &Project, mode: PlayerMode, m: Option<&Media>, lively: bool) -> (u32, u32) {
     let (w, h) = match (mode, m) {
         (PlayerMode::Source, Some(m)) if m.width > 0 && m.height > 0 => (m.width, m.height),
         _ => (p.width, p.height),
     };
-    let s = 640.0 / w.max(h) as f32;
+    let s = if lively { 480.0 } else { 640.0 } / w.max(h) as f32;
     (((w as f32 * s) as u32).max(2), ((h as f32 * s) as u32).max(2))
 }
 
