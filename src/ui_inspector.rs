@@ -16,6 +16,7 @@ enum Act {
     Look,
     Filter,
     Transition,
+    SeparateSound,
 }
 
 fn filter_row(ui: &mut egui::Ui, f: &mut Filter, local: f64, inside: bool, kf: bool, fr: f64) -> bool {
@@ -238,6 +239,11 @@ impl App {
                         }
                         ui.checkbox(&mut c.muted, "Muet");
                     });
+                    if media.kind == MediaKind::Video && !c.muted {
+                        if ui.button("🔊 Séparer le son").on_hover_text("Place le son de la vidéo sur une piste Son, au même endroit, pour le régler ou le déplacer à part. Le son de la vidéo est alors coupé.").clicked() {
+                            acts.push(Act::SeparateSound);
+                        }
+                    }
                 });
             }
             if media.has_audio && s.enabled(Feature::Voice) {
@@ -453,6 +459,10 @@ impl App {
                 Act::Look => self.milestone(|m| m.looks += 1),
                 Act::Filter => self.milestone(|m| m.filters += 1),
                 Act::Transition => self.milestone(|m| m.transitions += 1),
+                Act::SeparateSound => {
+                    let sel = self.selection();
+                    self.separate_sound(&sel);
+                }
             }
         }
     }

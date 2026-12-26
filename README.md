@@ -30,6 +30,7 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
 - Frise de montage aimantée, pistes vidéo, titres et son, option « Toutes les pistes »
   pour couper et supprimer sans désynchroniser le son et l'image
 - Aperçu des fichiers avant de les placer, écoute des sons, enregistrement au micro
+- Son d'une vidéo séparable sur une piste dédiée, voix plus grave ou plus aiguë
 - Import direct des fichiers zip (par exemple des photos téléchargées) : pas besoin de les extraire
 - Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis

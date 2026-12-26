@@ -1326,3 +1326,44 @@ fn welcome_recent_project_cards_open_projects() {
     app.s.recent.clear();
     app.s.save();
 }
+
+/// "Séparer le son": the film's sound moves to a sound track at the same place, heard once.
+#[test]
+fn separate_sound_puts_it_on_a_sound_track() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let film = Media { id: 0, name: "plage.mp4".into(), path: Some("/tmp/plage.mp4".into()), kind: MediaKind::Video, duration: 10.0, duration_known: true, width: 1920, height: 1080, has_audio: true, color: [0; 4] };
+    let m = app.p.add_media(film);
+    let first = app.add_to_timeline(m, None).unwrap();
+    let v = app.add_to_timeline(m, None).unwrap();
+    if let Some(c) = app.p.clip_mut(v) {
+        c.src_in = 2.0;
+        c.src_out = 7.0;
+        c.volume = 0.8;
+    }
+    app.p.pack();
+    let before = app.p.clip(v).unwrap().clone();
+    let clips_before = app.p.clips.len();
+    app.separate_sound(&[v]);
+    assert_eq!(app.p.clips.len(), clips_before + 1);
+    let s = app.p.clip(app.sel.unwrap()).unwrap().clone();
+    let sm = app.p.media(s.media).unwrap().clone();
+    assert_eq!(sm.kind, MediaKind::Audio);
+    assert_eq!(sm.path, Some("/tmp/plage.mp4".into()), "same file");
+    assert_eq!(app.p.tracks[s.track].kind, TrackKind::Audio);
+    assert_eq!((s.start, s.src_in, s.src_out, s.volume), (before.start, 2.0, 7.0, 0.8), "same place, same part, same settings");
+    assert!(app.p.clip(v).unwrap().muted, "the video's own sound is off");
+    // Heard once: the mix has the sound clip only.
+    let (inputs, _, _) = crate::export::audio_graph(&app.p, 0.0, 20.0, 0);
+    assert_eq!(inputs.len(), 2, "first film clip + the separated sound (not the muted video)");
+    // A second separation reuses the same sound entry.
+    app.separate_sound(&[first]);
+    assert_eq!(app.p.media.iter().filter(|x| x.kind == MediaKind::Audio).count(), 1);
+    assert!(app.sound_separable(&[v, first]).is_empty(), "nothing left to separate");
+    // Undo puts things back (both separations, made within a second, are one step).
+    app.do_undo();
+    assert_eq!(app.p.clips.len(), clips_before);
+    assert!(!app.p.clip(v).unwrap().muted);
+}

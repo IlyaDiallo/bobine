@@ -807,6 +807,14 @@ impl App {
                 self.delete_selected(false);
                 ui.close();
             }
+            let sel = self.selection();
+            if !self.sound_separable(&sel).is_empty() {
+                ui.separator();
+                if ui.button("🔊 Séparer le son").on_hover_text("Place le son de la vidéo sur une piste Son, au même endroit, pour le régler ou le déplacer à part.").clicked() {
+                    self.separate_sound(&sel);
+                    ui.close();
+                }
+            }
             if self.on(Feature::Fades) {
                 ui.separator();
                 if ui.button(if n > 1 { "🌗 Fondu au début et à la fin de chaque clip (1 s)" } else { "🌗 Fondu au début et à la fin (1 s)" }).clicked() {

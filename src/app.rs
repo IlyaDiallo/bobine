@@ -1321,22 +1321,86 @@ impl App {
         }
     }
 
-    /// Put a fresh recording on a sound track at `at`, on a free track (a new one if needed).
-    fn place_recording(&mut self, media_id: u64, at: f64) {
-        let Some(m) = self.p.media(media_id).cloned() else { return };
-        let end = at + m.duration;
+    /// A sound track with nothing between `at` and `end` (a new one if needed).
+    fn free_sound_track(&mut self, at: f64, end: f64) -> usize {
         let free = (0..self.p.tracks.len()).find(|&ti| {
             let t = &self.p.tracks[ti];
             t.kind == TrackKind::Audio && !t.locked && !self.p.clips.iter().any(|c| c.track == ti && c.start < end && c.end() > at)
         });
-        let track = match free {
+        match free {
             Some(t) => t,
             None => {
                 let n = self.p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count() + 1;
                 self.p.tracks.push(Track { name: if n == 1 { "Son".into() } else { format!("Son {n}") }, kind: TrackKind::Audio, muted: false, hidden: false, locked: false });
                 self.p.tracks.len() - 1
             }
-        };
+        }
+    }
+
+    /// Video clips (among `ids`) whose sound can be put on a sound track of its own.
+    pub fn sound_separable(&self, ids: &[u64]) -> Vec<u64> {
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                self.p.clip(*id).is_some_and(|c| !c.muted && self.p.media(c.media).is_some_and(|m| m.kind == MediaKind::Video && m.has_audio && m.path.is_some()))
+            })
+            .collect()
+    }
+
+    /// "Séparer le son": the sound of each video clip goes onto a sound track, at exactly the same
+    /// place, and the video's own sound is switched off. The new sound clips are selected.
+    pub fn separate_sound(&mut self, ids: &[u64]) {
+        let ids = self.sound_separable(ids);
+        if ids.is_empty() {
+            return;
+        }
+        self.checkpoint("Séparer le son");
+        let mut made = Vec::new();
+        for id in ids {
+            let Some(v) = self.p.clip(id).cloned() else { continue };
+            let Some(m) = self.p.media(v.media).cloned() else { continue };
+            // One sound entry per film file, reused if the sound was already separated once.
+            let sound = match self.p.media.iter().find(|x| x.kind == MediaKind::Audio && x.path == m.path && x.name.ends_with("(son)")) {
+                Some(x) => x.id,
+                None => self.p.add_media(Media { id: 0, name: format!("{} (son)", m.name), kind: MediaKind::Audio, width: 0, height: 0, ..m.clone() }),
+            };
+            let track = self.free_sound_track(v.start, v.end());
+            let mut a = v.clone();
+            a.id = self.p.new_id();
+            a.media = sound;
+            a.track = track;
+            a.filters.clear();
+            a.text = None;
+            a.look = None;
+            a.transition_len = 0.0;
+            self.p.clips.push(a.clone());
+            made.push(a.id);
+            if let Some(x) = self.p.clip_mut(id) {
+                x.muted = true;
+                x.pitch = 0.0;
+            }
+        }
+        self.rev += 1;
+        if let Some((first, rest)) = made.split_first() {
+            self.sel = Some(*first);
+            self.sel_more = rest.iter().copied().collect();
+        }
+        let n = made.len();
+        self.toast(
+            if n > 1 {
+                format!("🔊 Le son de {n} clips est maintenant sur une piste Son, au même endroit. Le son des vidéos est coupé.")
+            } else {
+                "🔊 Le son est maintenant sur une piste Son, au même endroit : réglez-le ou déplacez-le librement. Le son de la vidéo est coupé.".into()
+            },
+            ToastKind::Success,
+        );
+    }
+
+    /// Put a fresh recording on a sound track at `at`, on a free track (a new one if needed).
+    fn place_recording(&mut self, media_id: u64, at: f64) {
+        let Some(m) = self.p.media(media_id).cloned() else { return };
+        let end = at + m.duration;
+        let track = self.free_sound_track(at, end);
         if let Some(id) = self.add_to_timeline(media_id, Some((track, at))) {
             self.select_clip(id, false);
             self.sel_more.clear();
