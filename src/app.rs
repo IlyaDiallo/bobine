@@ -167,6 +167,9 @@ pub struct App {
     /// Automatic update: its progress, whether to install it now (and restart), what was said.
     pub upd: Option<Arc<std::sync::Mutex<crate::updater::UpdState>>>,
     pub update_now: bool,
+    /// The selected title as it was when chosen: once it changes, its settings become the defaults.
+    title_watch: Option<(u64, TitleDefaults)>,
+    title_defaults_unsaved: bool,
     pub upd_manual: bool,
     upd_said: bool,
     pub ask_ffmpeg: bool,
@@ -291,6 +294,8 @@ impl App {
             ff_install: None,
             upd: None,
             update_now: false,
+            title_watch: None,
+            title_defaults_unsaved: false,
             upd_manual: false,
             upd_said: false,
             ask_ffmpeg: false,
@@ -805,6 +810,25 @@ impl App {
         }
     }
 
+    /// Remember the settings of a title as soon as it is changed (saved once the mouse is released).
+    fn watch_title_defaults(&mut self, ctx: &egui::Context) {
+        let now = self.sel.and_then(|id| self.p.clip(id)).and_then(|c| TitleDefaults::of(c).map(|d| (c.id, d)));
+        match (&self.title_watch, now) {
+            (Some((id, before)), Some((nid, d))) if *id == nid => {
+                if *before != d {
+                    self.s.title_defaults = Some(d.clone());
+                    self.title_watch = Some((nid, d));
+                    self.title_defaults_unsaved = true;
+                }
+            }
+            (_, now) => self.title_watch = now,
+        }
+        if self.title_defaults_unsaved && !ctx.input(|i| i.pointer.any_down()) {
+            self.title_defaults_unsaved = false;
+            self.s.save();
+        }
+    }
+
     fn poll_update(&mut self) {
         use crate::updater::{InstallKind, UpdState};
         let Some(st) = self.upd_state() else { return };
@@ -955,6 +979,12 @@ impl App {
             c.src_out = 4.0;
             c.fade_in = 0.4;
             c.fade_out = 0.4;
+            // Same look as the last title changed: only the text starts empty.
+            if let Some(d) = &self.s.title_defaults {
+                c.text = Some(d.style.clone());
+                c.fade_in = d.fade_in.min(c.duration() * 0.5);
+                c.fade_out = d.fade_out.min(c.duration() * 0.5);
+            }
         }
         let id = self.p.insert_clip(c);
         self.sel = Some(id);
@@ -2236,6 +2266,7 @@ impl App {
         self.poll_jobs();
         self.poll_ffmpeg_install();
         self.poll_update();
+        self.watch_title_defaults(&ctx);
         self.check_suggestions();
         if self.jobs.iter().any(|j| j.status() == JobStatus::Running) {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

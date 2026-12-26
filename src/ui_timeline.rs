@@ -552,7 +552,7 @@ impl App {
             clip_p.rect_filled(band, egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, base);
             let fg = readable_on(base);
             let name = match &c.text {
-                Some(t) => format!("🔤 {}", t.text.lines().next().unwrap_or("")),
+                Some(t) => format!("🔤 {}", t.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("(titre sans texte)")),
                 None => format!("{} {}", m.kind.icon(), m.name),
             };
             clip_p.text(pos2(cr.left().max(x0) + 5.0, cr.top() + 2.0), Align2::LEFT_TOP, name, FontId::proportional(12.0), fg);

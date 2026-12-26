@@ -1028,7 +1028,7 @@ fn update_versions_and_program_swap() {
 fn update_downloads_latest_release() {
     use crate::updater::*;
     std::env::set_var("BOBINE_DATA_DIR", std::env::temp_dir().join(format!("bobine-upd-{}", std::process::id())));
-    for kind in [InstallKind::LinuxFolder] {
+    for kind in [InstallKind::LinuxFolder, InstallKind::LinuxPackage] {
         let st = std::sync::Mutex::new(UpdState::Checking);
         run(kind, "0.0.1", &st, &|| {}).unwrap();
         let s = st.lock().unwrap().clone();
@@ -1069,4 +1069,43 @@ fn webm_sound_is_read() {
     let peaks = crate::media::waveform(&f.to_string_lossy()).expect("sound decoded");
     assert!(peaks.iter().any(|&p| p > 20), "sound is not silent");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new title starts with the settings of the last title changed (no fades if they were removed).
+#[test]
+fn new_title_reuses_last_title_settings() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.s.title_defaults = None;
+    app.add_title();
+    let first = app.sel.unwrap();
+    frame_at(&mut app, &ctx, 1440.0, 880.0, 0.1);
+    // Choosing an existing title changes nothing; changing it does.
+    let mut c = app.p.clip(first).unwrap().clone();
+    c.fade_in = 0.0;
+    c.fade_out = 0.0;
+    let ts = c.text.as_mut().unwrap();
+    ts.font = crate::model::FontChoice::Bd;
+    ts.color = [255, 220, 0, 255];
+    ts.pos = TextPos::Bottom;
+    ts.text = "Premier".into();
+    app.commit_clip(c, "Régler le clip");
+    frame_at(&mut app, &ctx, 1440.0, 880.0, 0.2);
+    app.t = 10.0;
+    app.add_title();
+    let second = app.p.clip(app.sel.unwrap()).unwrap().clone();
+    assert_ne!(second.id, first);
+    assert_eq!((second.fade_in, second.fade_out), (0.0, 0.0), "no fades, like the last title");
+    let ts = second.text.unwrap();
+    assert_eq!(ts.font, crate::model::FontChoice::Bd);
+    assert_eq!(ts.color, [255, 220, 0, 255]);
+    assert_eq!(ts.pos, TextPos::Bottom);
+    assert!(ts.text.is_empty(), "the text starts empty");
+    // Remembered for next time too.
+    let saved = crate::features::Settings::load();
+    assert!(saved.title_defaults.is_some_and(|d| d.fade_in == 0.0));
+    app.s.title_defaults = None;
+    app.s.save();
 }

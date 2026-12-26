@@ -202,6 +202,25 @@ pub struct Settings {
     /// When updates were last looked for (seconds since 1970).
     #[serde(default)]
     pub last_update_check: u64,
+    /// Settings of the last title changed: new titles start with them (text excepted).
+    #[serde(default)]
+    pub title_defaults: Option<TitleDefaults>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct TitleDefaults {
+    /// Font, size, colours, shadow, banner and position (the text itself is left empty).
+    pub style: crate::model::TextStyle,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+impl TitleDefaults {
+    pub fn of(c: &crate::model::Clip) -> Option<TitleDefaults> {
+        let mut style = c.text.clone()?;
+        style.text.clear();
+        Some(TitleDefaults { style, fade_in: c.fade_in, fade_out: c.fade_out })
+    }
 }
 
 fn yes() -> bool {
@@ -285,6 +304,7 @@ impl Default for Settings {
             all_tracks: true,
             auto_update: true,
             last_update_check: 0,
+            title_defaults: None,
         }
     }
 }
