@@ -2343,6 +2343,8 @@ fn setup_style(ctx: &egui::Context) {
     ctx.set_global_style(style);
     // Always dark, even when the computer is in light mode (else bold texts turn black).
     ctx.set_theme(egui::ThemePreference::Dark);
+    // Dark window title bar too (Windows draws it white when the computer is in light mode).
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
 }
 
 impl eframe::App for App {
