@@ -174,6 +174,10 @@ pub struct App {
     pub update_now: bool,
     /// Choosing the zoom's target point with a click in the player.
     pub zoom_pick: bool,
+    /// Scroll the clip settings to the zoom section on the next frame.
+    pub zoom_focus: bool,
+    /// Time under the mouse at the last right click in the timeline.
+    pub ctx_time: f64,
     /// The selected title as it was when chosen: once it changes, its settings become the defaults.
     title_watch: Option<(u64, TitleDefaults)>,
     title_defaults_unsaved: bool,
@@ -305,6 +309,8 @@ impl App {
             upd: None,
             update_now: false,
             zoom_pick: false,
+            zoom_focus: false,
+            ctx_time: 0.0,
             title_watch: None,
             title_defaults_unsaved: false,
             upd_manual: false,
@@ -364,6 +370,14 @@ impl App {
             app.open_path(last.into());
         } else if opts.demo {
             app.build_demo();
+            // Pictures for checks can show a progressive zoom on the first clip.
+            if opts.screenshot.is_some() && std::env::var_os("BOBINE_SHOT_ZOOM").is_some() {
+                if let Some(id) = app.p.main_order().first().copied() {
+                    let t = app.p.clip(id).map(|c| c.start + 1.0).unwrap_or(0.0);
+                    app.add_zoom_at(id, t);
+                    app.toasts.clear();
+                }
+            }
         }
         app
     }
@@ -1118,6 +1132,55 @@ impl App {
             self.undo.pop();
             self.toast("✂ Trop près du bord du clip pour couper ici.", ToastKind::Info);
         }
+    }
+
+    /// Add a progressive zoom to a clip, starting at time `t` of the film, for 3 s; then wait
+    /// for a click on the point to zoom on in the player.
+    pub fn add_zoom_at(&mut self, id: u64, t: f64) {
+        let Some(mut c) = self.p.clip(id).cloned() else { return };
+        if !self.s.enabled(Feature::ZoomIn) {
+            self.s.set_enabled(Feature::ZoomIn, true);
+            self.s.save();
+        }
+        let dur = c.duration();
+        let a = (t - c.start).clamp(0.0, (dur - 0.5).max(0.0));
+        let b = (a + 3.0).min(dur);
+        let z = ZoomMove { start: c.src_in + a * c.speed, end: c.src_in + b * c.speed, amount: 2.0, target: [0.5, 0.4] };
+        c.zoom = Some(z);
+        self.commit_clip(c.clone(), "Zoom progressif");
+        self.show_zoom_settings(id);
+        self.zoom_pick = true;
+        self.t = c.start + a;
+        self.toast("🔍 Zoom ajouté : cliquez dans l'image du lecteur sur le point où zoomer (un visage…).", ToastKind::Info);
+    }
+
+    /// Show the clip's zoom settings on the right.
+    pub fn show_zoom_settings(&mut self, id: u64) {
+        self.sel = Some(id);
+        self.sel_more.clear();
+        self.right_tab = RightTab::Clip;
+        self.mode = PlayerMode::Project;
+        self.playing = false;
+        self.zoom_focus = true;
+    }
+
+    /// Wait for a click in the player on the point to zoom on.
+    pub fn pick_zoom_point(&mut self, id: u64) {
+        let Some(c) = self.p.clip(id).cloned() else { return };
+        self.show_zoom_settings(id);
+        self.zoom_pick = true;
+        if let Some(z) = &c.zoom {
+            let local = ((z.start - c.src_in) / c.speed).clamp(0.0, (c.duration() - 0.01).max(0.0));
+            self.t = c.start + local;
+        }
+        self.toast("🎯 Cliquez dans l'image du lecteur sur le point où zoomer.", ToastKind::Info);
+    }
+
+    pub fn remove_zoom(&mut self, id: u64) {
+        let Some(mut c) = self.p.clip(id).cloned() else { return };
+        c.zoom = None;
+        self.zoom_pick = false;
+        self.commit_clip(c, "Retirer le zoom");
     }
 
     /// Change the place of a clip on the magnetic track (0 = first).

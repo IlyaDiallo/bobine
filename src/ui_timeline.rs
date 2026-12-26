@@ -462,6 +462,7 @@ impl App {
         if resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 self.ctx_clip = hit(self, pos).map(|h| h.0);
+                self.ctx_time = to_t(pos.x).max(0.0);
                 self.ctx_track = row_at(pos.y);
                 if let Some(id) = self.ctx_clip {
                     if !self.is_selected(id) {
@@ -661,17 +662,36 @@ impl App {
                 pc.line_segment([or.left_top(), or.right_bottom()], Stroke::new(1.5, Color32::from_white_alpha(160)));
                 pc.line_segment([or.left_bottom(), or.right_top()], Stroke::new(1.5, Color32::from_white_alpha(160)));
             }
+            // Progressive zoom: a blue ramp from its start to its end, then a band (stays zoomed).
+            if let Some(z) = &c.zoom {
+                let gx = |sv: f64| to_x(c.start + (sv - c.src_in) / c.speed).clamp(cr.left(), cr.right());
+                let (xa, xb) = (gx(z.start), gx(z.end));
+                let top = (cr.top() + 22.0).min(cr.bottom() - 6.0);
+                let bot = cr.bottom() - 2.0;
+                let col = Color32::from_rgb(255, 220, 60);
+                let fill = Color32::from_rgba_unmultiplied(255, 210, 40, 55);
+                if xb > xa + 0.5 {
+                    clip_p.add(Shape::convex_polygon(vec![pos2(xa, bot), pos2(xb, top), pos2(xb, bot)], fill, Stroke::NONE));
+                }
+                if cr.right() > xb + 0.5 {
+                    clip_p.rect_filled(Rect::from_min_max(pos2(xb, top), pos2(cr.right(), bot)), 0.0, fill);
+                }
+                let pts = vec![pos2(xa, bot), pos2(xb, top), pos2(cr.right(), top)];
+                clip_p.add(Shape::line(pts.clone(), Stroke::new(4.0, Color32::from_black_alpha(140))));
+                clip_p.add(Shape::line(pts, Stroke::new(2.5, col)));
+                clip_p.circle_filled(pos2(xa, bot), 3.5, col);
+                clip_p.circle_filled(pos2(xb, top), 3.5, col);
+                let label = format!("🔍 {}×", (z.amount * 10.0).round() / 10.0);
+                let lx = (xa + 4.0).min(cr.right() - 44.0).max(cr.left() + 2.0);
+                if cr.width() > 50.0 && cr.height() > 34.0 {
+                    let g = clip_p.layout_no_wrap(label, FontId::proportional(11.0), Color32::from_rgb(30, 24, 0));
+                    let lr = Rect::from_min_size(pos2(lx, top - 2.0), g.size() + vec2(6.0, 2.0));
+                    clip_p.rect_filled(lr, 3.0, col);
+                    clip_p.galley(lr.min + vec2(3.0, 1.0), g, Color32::from_rgb(30, 24, 0));
+                }
+            }
             // Keyframes.
             if show_kf {
-                // Progressive zoom: a ramp from its start to its end, then flat (stays zoomed).
-                if let Some(z) = &c.zoom {
-                    let gx = |s: f64| to_x(c.start + (s - c.src_in) / c.speed).clamp(cr.left(), cr.right());
-                    let (xa, xb) = (gx(z.start), gx(z.end));
-                    let (lo, hi) = (cr.bottom() - 4.0, cr.bottom() - 14.0);
-                    let col = Color32::from_rgb(120, 200, 255);
-                    clip_p.line_segment([pos2(xa, lo), pos2(xb, hi)], Stroke::new(2.0, col));
-                    clip_p.line_segment([pos2(xb, hi), pos2(cr.right(), hi)], Stroke::new(2.0, col.gamma_multiply(0.6)));
-                }
                 for f in &c.filters {
                     for k in &f.keyframes {
                         let kx = to_x(c.start + k.0);
@@ -841,6 +861,60 @@ impl App {
             if self.on(Feature::FreePlacement) && ui.button("⊟ Retirer en laissant un vide").clicked() {
                 self.delete_selected(false);
                 ui.close();
+            }
+            let visual = self.p.clip(id).and_then(|c| self.p.media(c.media)).map(|m| m.kind.is_visual() && m.kind != MediaKind::Title).unwrap_or(false);
+            if visual {
+                ui.separator();
+                let zoom = self.p.clip(id).and_then(|c| c.zoom.clone());
+                if zoom.is_none() {
+                    if ui.button("🔍 Ajouter un zoom progressif ici").on_hover_text("Rapprochez-vous en douceur d'un point de l'image (un visage…), à partir de cet endroit du clip.").clicked() {
+                        self.add_zoom_at(id, self.ctx_time);
+                        ui.close();
+                    }
+                } else {
+                    ui.menu_button("🔍 Zoom progressif", |ui| {
+                        if ui.button("✏ Régler le début, la fin et le grossissement").clicked() {
+                            self.show_zoom_settings(id);
+                            ui.close();
+                        }
+                        if ui.button("🎯 Changer le point visé").clicked() {
+                            self.pick_zoom_point(id);
+                            ui.close();
+                        }
+                        if let Some(c) = self.p.clip(id).cloned() {
+                            let z = zoom.as_ref().unwrap();
+                            let local = (z.start - c.src_in) / c.speed;
+                            let from = local.max(0.0);
+                            if ui.button("⏩ Faire commencer le zoom ici").clicked() {
+                                let mut nc = c.clone();
+                                let t_src = nc.src_time(self.ctx_time.clamp(nc.start, nc.end()));
+                                if let Some(zz) = nc.zoom.as_mut() {
+                                    let len = zz.end - zz.start;
+                                    zz.start = t_src;
+                                    zz.end = (t_src + len).min(nc.src_out);
+                                    if zz.end < zz.start + 0.1 {
+                                        zz.start = (zz.end - 0.1).max(nc.src_in);
+                                    }
+                                }
+                                self.commit_clip(nc, "Zoom progressif");
+                                ui.close();
+                            }
+                            if ui.button("▶ Voir le zoom").clicked() {
+                                self.zoom_pick = false;
+                                self.mode = PlayerMode::Project;
+                                self.t = c.start + (from - 1.0).max(0.0);
+                                if !self.playing {
+                                    self.toggle_play();
+                                }
+                                ui.close();
+                            }
+                        }
+                        if ui.button("🗑 Retirer le zoom").clicked() {
+                            self.remove_zoom(id);
+                            ui.close();
+                        }
+                    });
+                }
             }
             if self.p.clip(id).map(|c| self.p.is_magnetic(c.track)).unwrap_or(false) {
                 let order = self.p.main_order();

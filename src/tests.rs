@@ -1519,3 +1519,26 @@ fn settings_are_kept_on_windows_too() {
     let linux = |k: &str| if k == "HOME" { Some("/home/lea".into()) } else { None };
     assert_eq!(Settings::path_for(false, linux), Some(PathBuf::from("/home/lea/.config/bobine/settings.json")));
 }
+
+/// Right click « Ajouter un zoom progressif ici »: the zoom starts where the click was, even at
+/// the Débutant level (the tool is switched on), and the player waits for the point.
+#[test]
+fn zoom_added_from_the_timeline_menu() {
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let (p, ids) = three_clips();
+    app.p = p;
+    assert!(!app.s.enabled(crate::features::Feature::ZoomIn));
+    app.add_zoom_at(ids[1], 5.0); // second clip: 4–8 s
+    let z = app.p.clip(ids[1]).unwrap().zoom.clone().expect("zoom added");
+    assert_eq!((z.start, z.end), (1.0, 4.0), "starts 1 s into the clip, lasts until its end");
+    assert!(app.s.enabled(crate::features::Feature::ZoomIn), "tool switched on");
+    assert!(app.zoom_pick && app.sel == Some(ids[1]));
+    app.remove_zoom(ids[1]);
+    assert!(app.p.clip(ids[1]).unwrap().zoom.is_none());
+    app.s.set_enabled(crate::features::Feature::ZoomIn, false);
+    app.s.save();
+}

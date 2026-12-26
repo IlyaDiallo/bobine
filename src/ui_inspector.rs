@@ -272,6 +272,10 @@ impl App {
             }
             if s.enabled(Feature::ZoomIn) && media.kind.is_visual() {
                 section(ui, "🔍 Zoom progressif", |ui| {
+                    if self.zoom_focus {
+                        self.zoom_focus = false;
+                        ui.scroll_to_cursor(Some(egui::Align::Min));
+                    }
                     let dur = c.duration();
                     let to_src = |c: &Clip, l: f64| c.src_in + l * c.speed;
                     let to_local = |c: &Clip, s: f64| ((s - c.src_in) / c.speed).clamp(0.0, dur);
