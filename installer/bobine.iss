@@ -26,6 +26,9 @@ ChangesAssociations=yes
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; Automatic updates run this installer silently while Bobine closes.
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
@@ -53,6 +56,14 @@ Root: HKA; Subkey: "Software\Classes\Bobine.Projet\shell\open\command"; ValueTyp
 
 [Run]
 Filename: "{app}\bobine.exe"; Description: "Lancer Bobine (FFmpeg s'installera tout seul au premier lancement)"; Flags: nowait postinstall skipifsilent
+; After an automatic update ("Mettre à jour" button), start the new version.
+Filename: "{app}\bobine.exe"; Flags: nowait; Check: Relaunch
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\Bobine\ffmpeg"
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELANCE|non}') = 'oui');
+end;

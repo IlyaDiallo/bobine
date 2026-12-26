@@ -196,6 +196,12 @@ pub struct Settings {
     /// "Toutes les pistes": cut every track together and select what lines up on other tracks.
     #[serde(default = "yes")]
     pub all_tracks: bool,
+    /// Look for a new version once a day, download it and install it when Bobine closes.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+    /// When updates were last looked for (seconds since 1970).
+    #[serde(default)]
+    pub last_update_check: u64,
 }
 
 fn yes() -> bool {
@@ -277,6 +283,8 @@ impl Default for Settings {
             bin_sort: BinSort::NewestFirst,
             bin_filter: BinFilter::All,
             all_tracks: true,
+            auto_update: true,
+            last_update_check: 0,
         }
     }
 }

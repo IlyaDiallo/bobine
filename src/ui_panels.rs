@@ -213,6 +213,24 @@ impl App {
                     ui.label(RichText::new("✔ Enregistré").small().color(GREEN));
                 }
                 ui.separator();
+                match self.upd_state() {
+                    Some(crate::updater::UpdState::Ready { version, .. }) => {
+                        if ui.add(accent_button("🔄 Mettre à jour", 12.5)).on_hover_text(format!("Installe la version {version} et redémarre Bobine (votre projet est enregistré avant).")).clicked() {
+                            self.update_and_restart();
+                        }
+                        ui.separator();
+                    }
+                    Some(crate::updater::UpdState::Downloading { version, done, total }) => {
+                        if let Some(t) = total.filter(|t| *t > 0) {
+                            ui.add(egui::ProgressBar::new(done as f32 / t as f32).desired_width(80.0));
+                        } else {
+                            ui.spinner();
+                        }
+                        ui.label(RichText::new(format!("Mise à jour {version}")).small()).on_hover_text("La nouvelle version se télécharge : vous pouvez continuer à travailler.");
+                        ui.separator();
+                    }
+                    _ => {}
+                }
                 if media::tools().is_some() {
                     ui.label(RichText::new("FFmpeg ✔").small().color(GREEN)).on_hover_text("Lecture des vidéos et export MP4 disponibles.");
                 } else if let Some((txt, frac)) = self.ffmpeg_progress_text() {

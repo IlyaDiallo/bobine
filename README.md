@@ -21,6 +21,10 @@ Les versions prêtes à l'emploi pour **Linux** et **Windows** se trouvent dans 
 Si FFmpeg (nécessaire pour lire les vidéos, le son et exporter) n'est pas sur l'ordinateur,
 Bobine le télécharge tout seul au premier lancement, sans rien demander.
 
+Bobine se met ensuite à jour tout seul : une fois par jour il regarde si une nouvelle version
+est publiée, la télécharge en arrière-plan et l'installe quand on le ferme (ou tout de suite
+avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide → Mises à jour.
+
 ## Fonctions principales
 
 - Frise de montage aimantée, pistes vidéo, titres et son, option « Toutes les pistes »

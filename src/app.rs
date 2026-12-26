@@ -164,6 +164,11 @@ pub struct App {
 
     pub pending_open_path: Option<PathBuf>,
     pub ff_install: Option<Arc<std::sync::Mutex<crate::ffmpeg_install::InstallState>>>,
+    /// Automatic update: its progress, whether to install it now (and restart), what was said.
+    pub upd: Option<Arc<std::sync::Mutex<crate::updater::UpdState>>>,
+    pub update_now: bool,
+    pub upd_manual: bool,
+    upd_said: bool,
     pub ask_ffmpeg: bool,
     pub recovery: Option<Project>,
     bg_tx: std::sync::mpsc::Sender<Bg>,
@@ -284,6 +289,10 @@ impl App {
             color_cycle: 0,
             pending_open_path: None,
             ff_install: None,
+            upd: None,
+            update_now: false,
+            upd_manual: false,
+            upd_said: false,
             ask_ffmpeg: false,
             recovery: None,
             bg_tx,
@@ -320,6 +329,16 @@ impl App {
         let auto_ffmpeg = !cfg!(test) && opts.screenshot.is_none() && std::env::var_os("BOBINE_NO_AUTO_FFMPEG").is_none();
         if auto_ffmpeg && media::tools().is_none() && crate::ffmpeg_install::sources().is_ok() {
             app.start_ffmpeg_install();
+        }
+        // New version: looked for once a day.
+        if auto_ffmpeg && std::env::var_os("BOBINE_NO_UPDATE").is_none() {
+            crate::updater::clean_up();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if app.s.auto_update && now.saturating_sub(app.s.last_update_check) > 20 * 3600 && crate::updater::install_kind() != crate::updater::InstallKind::None {
+                app.s.last_update_check = now;
+                app.s.save();
+                app.check_update(false);
+            }
         }
         if let Some(path) = opts.open {
             app.open_path(path);
@@ -754,6 +773,68 @@ impl App {
             }
         }));
         self.toast("⬇ Installation de FFmpeg (pour les vidéos et le son) : vous pouvez déjà travailler.", ToastKind::Info);
+    }
+
+    /// Look for a new version (and download it). `manual`: say the result even when up to date.
+    pub fn check_update(&mut self, manual: bool) {
+        use crate::updater::UpdState;
+        if matches!(self.upd_state(), Some(UpdState::Checking | UpdState::Downloading { .. } | UpdState::Ready { .. })) {
+            return;
+        }
+        self.upd_manual = manual;
+        self.upd_said = false;
+        let ctx = self.ctx_clone.clone();
+        self.upd = Some(crate::updater::start(move || {
+            if let Some(c) = &ctx {
+                c.request_repaint();
+            }
+        }));
+    }
+
+    pub fn upd_state(&self) -> Option<crate::updater::UpdState> {
+        self.upd.as_ref().map(|s| s.lock().unwrap().clone())
+    }
+
+    /// Install the downloaded update now: close (after asking to save) and restart.
+    pub fn update_and_restart(&mut self) {
+        self.update_now = true;
+        if self.dirty && !self.p.clips.is_empty() {
+            self.pending = Some(Pending::Quit);
+        } else {
+            self.allow_close = true;
+        }
+    }
+
+    fn poll_update(&mut self) {
+        use crate::updater::{InstallKind, UpdState};
+        let Some(st) = self.upd_state() else { return };
+        if self.upd_said {
+            return;
+        }
+        match st {
+            UpdState::Ready { version, .. } => {
+                self.upd_said = true;
+                let how = if crate::updater::install_kind() == InstallKind::LinuxPackage {
+                    "cliquez sur « 🔄 Mettre à jour » en bas à droite (le mot de passe de l'ordinateur sera demandé)."
+                } else {
+                    "elle s'installera quand vous fermerez Bobine, ou tout de suite avec « 🔄 Mettre à jour » en bas à droite."
+                };
+                self.toast(format!("🎁 La version {version} de Bobine est prête : {how}"), ToastKind::Success);
+            }
+            UpdState::UpToDate => {
+                self.upd_said = true;
+                if self.upd_manual {
+                    self.toast(format!("✅ Bobine est à jour (version {}).", crate::updater::VERSION), ToastKind::Success);
+                }
+            }
+            UpdState::Failed(e) => {
+                self.upd_said = true;
+                if self.upd_manual {
+                    self.toast(format!("⚠ Recherche de mise à jour impossible : {e}"), ToastKind::Warn);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn ffmpeg_installing(&self) -> bool {
@@ -2079,6 +2160,14 @@ fn setup_style(ctx: &egui::Context) {
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::safety::end_session();
+        // A downloaded update installs as Bobine closes (the package one only when asked: it needs the password).
+        if let Some(crate::updater::UpdState::Ready { staged, .. }) = self.upd_state() {
+            if self.update_now || crate::updater::install_kind() != crate::updater::InstallKind::LinuxPackage {
+                if let Err(e) = crate::updater::apply(&staged, self.update_now) {
+                    crate::safety::log(&format!("mise à jour non installée : {e}"));
+                }
+            }
+        }
         if self.screenshot.is_none() && self.recovery.is_none() {
             crate::safety::clear_recovery();
         }
@@ -2146,6 +2235,7 @@ impl App {
         self.advance_playback(&ctx);
         self.poll_jobs();
         self.poll_ffmpeg_install();
+        self.poll_update();
         self.check_suggestions();
         if self.jobs.iter().any(|j| j.status() == JobStatus::Running) {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

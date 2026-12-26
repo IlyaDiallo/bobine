@@ -1000,3 +1000,51 @@ fn icon_draws() {
     let c = img.get_pixel(20, 12);
     assert!(c[0] > 200 && c[1] > 100 && c[2] < 120, "orange reel, got {c:?}");
 }
+
+#[test]
+fn update_versions_and_program_swap() {
+    use crate::updater::*;
+    assert!(newer("0.4.0", "0.3.0"));
+    assert!(newer("v0.10.0", "0.9.9"));
+    assert!(newer("1.0", "0.99.1"));
+    assert!(!newer("0.3.0", "0.3.0"));
+    assert!(!newer("0.2.9", "0.3.0"));
+    // The program file is replaced while the old one is kept aside.
+    let dir = std::env::temp_dir().join(format!("bobine-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    let exe = dir.join("bobine");
+    std::fs::write(&exe, b"old").unwrap();
+    std::fs::write(dir.join("new/bobine"), b"new").unwrap();
+    swap_program(&exe, &dir.join("new/bobine")).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+    assert!(dir.join(if cfg!(windows) { "bobine.ancien.exe" } else { "bobine.ancien" }).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Downloads the latest published version as if this were an older one (needs internet).
+#[test]
+#[ignore]
+fn update_downloads_latest_release() {
+    use crate::updater::*;
+    std::env::set_var("BOBINE_DATA_DIR", std::env::temp_dir().join(format!("bobine-upd-{}", std::process::id())));
+    for kind in [InstallKind::LinuxFolder] {
+        let st = std::sync::Mutex::new(UpdState::Checking);
+        run(kind, "0.0.1", &st, &|| {}).unwrap();
+        let s = st.lock().unwrap().clone();
+        eprintln!("{kind:?}: {s:?}");
+        match s {
+            UpdState::Ready { staged, .. } => {
+                assert!(std::fs::metadata(&staged).unwrap().len() > 1_000_000);
+                if kind == InstallKind::LinuxFolder {
+                    let out = std::process::Command::new(&staged).arg("--screenshot").arg(staged.with_file_name("s.png")).env("BOBINE_NO_UPDATE", "1").env("BOBINE_NO_AUTO_FFMPEG", "1").status().unwrap();
+                    assert!(out.success(), "downloaded program starts");
+                }
+            }
+            other => panic!("not ready: {other:?}"),
+        }
+    }
+    let st = std::sync::Mutex::new(UpdState::Checking);
+    run(InstallKind::LinuxFolder, "99.0.0", &st, &|| {}).unwrap();
+    assert_eq!(*st.lock().unwrap(), UpdState::UpToDate);
+}

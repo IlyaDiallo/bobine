@@ -390,6 +390,44 @@ impl App {
                 }
                 ui.label("L'aperçu est muet : le son est mixé lors de l'export.");
             });
+            egui::CollapsingHeader::new(RichText::new("🔄 Mises à jour").strong()).show(ui, |ui| {
+                use crate::updater::{InstallKind, UpdState};
+                ui.label(format!("Vous utilisez Bobine {}.", crate::updater::VERSION));
+                if crate::updater::install_kind() == InstallKind::None {
+                    ui.label(RichText::new("Cette copie de Bobine a été construite à partir du code : elle ne se met pas à jour toute seule.").color(WEAK));
+                } else {
+                    let mut auto = self.s.auto_update;
+                    if ui.checkbox(&mut auto, "Rechercher les nouvelles versions automatiquement (une fois par jour)").changed() {
+                        self.s.auto_update = auto;
+                        self.s.save();
+                    }
+                    ui.label(RichText::new("Une nouvelle version se télécharge en arrière-plan, puis s'installe quand vous fermez Bobine.").small().color(WEAK));
+                    match self.upd_state() {
+                        Some(UpdState::Checking) => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Recherche…");
+                            });
+                        }
+                        Some(UpdState::Downloading { version, .. }) => {
+                            ui.label(format!("⬇ Téléchargement de la version {version}…"));
+                        }
+                        Some(UpdState::Ready { version, .. }) => {
+                            if ui.add(accent_button(&format!("🔄 Installer la version {version} et redémarrer"), 14.0)).clicked() {
+                                self.update_and_restart();
+                            }
+                        }
+                        other => {
+                            if let Some(UpdState::UpToDate) = other {
+                                ui.label(RichText::new("✔ Bobine est à jour.").color(GREEN));
+                            }
+                            if ui.button("🔍 Rechercher maintenant").clicked() {
+                                self.check_update(true);
+                            }
+                        }
+                    }
+                }
+            });
             egui::CollapsingHeader::new(RichText::new("📜 Crédits").strong()).show(ui, |ui| {
                 ui.label("Polices Anton, Bebas Neue, Bangers et Lobster : licence SIL Open Font License 1.1. Police Permanent Marker : licence Apache 2.0.");
                 ui.label("Émojis : Twemoji, © Twitter, Inc. et autres contributeurs, licence CC-BY 4.0.");
