@@ -1048,3 +1048,25 @@ fn update_downloads_latest_release() {
     run(InstallKind::LinuxFolder, "99.0.0", &st, &|| {}).unwrap();
     assert_eq!(*st.lock().unwrap(), UpdState::UpToDate);
 }
+
+/// A .webm film (VP9 picture, Opus sound) is seen with its sound, and the sound is read (needs FFmpeg).
+#[test]
+#[ignore]
+fn webm_sound_is_read() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-webm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("film.webm");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-c:v", "libvpx-vp9", "-c:a", "libopus"])
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success());
+    let m = crate::media::probe(&f).unwrap();
+    assert_eq!(m.kind, MediaKind::Video);
+    assert!(m.has_audio && m.duration_known, "sound seen");
+    let peaks = crate::media::waveform(&f.to_string_lossy()).expect("sound decoded");
+    assert!(peaks.iter().any(|&p| p > 20), "sound is not silent");
+    let _ = std::fs::remove_dir_all(&dir);
+}

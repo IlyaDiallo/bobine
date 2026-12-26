@@ -92,7 +92,19 @@ fn start_ffmpeg(args: Vec<String>) -> Option<Playback> {
         });
         return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now() });
     }
-    // No ALSA (other systems): hand the sound to ffplay if it is there. No precise clock then.
+    // Windows: its built-in sound output (always there), with a precise clock like ALSA.
+    #[cfg(windows)]
+    {
+        let child = cmd.spawn().ok()?;
+        let (s, p, f) = (stop.clone(), pos.clone(), finished.clone());
+        std::thread::spawn(move || {
+            winmm::run(child, &s, &p);
+            f.store(true, Ordering::Relaxed);
+        });
+        return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now() });
+    }
+    // Other systems: hand the sound to ffplay if it is there. No precise clock then.
+    #[allow(unreachable_code)]
     let ffplay = std::path::Path::new(&tools.ffmpeg).with_file_name(if cfg!(windows) { "ffplay.exe" } else { "ffplay" });
     let player = if ffplay.exists() { ffplay.to_string_lossy().into_owned() } else { "ffplay".into() };
     let mut child = cmd.spawn().ok()?;
@@ -123,6 +135,157 @@ fn start_ffmpeg(args: Vec<String>) -> Option<Playback> {
         f.store(true, Ordering::Relaxed);
     });
     Some(Playback { stop, pos, finished, has_clock: false, started: Instant::now() })
+}
+
+// ---------- Windows sound output (WinMM, part of every Windows) ----------
+
+#[cfg(windows)]
+mod winmm {
+    use super::RATE;
+    use std::io::Read;
+    use std::process::Child;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    #[repr(C)]
+    struct WaveFormatEx {
+        format_tag: u16,
+        channels: u16,
+        samples_per_sec: u32,
+        avg_bytes_per_sec: u32,
+        block_align: u16,
+        bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        data: *mut u8,
+        buffer_length: u32,
+        bytes_recorded: u32,
+        user: usize,
+        flags: u32,
+        loops: u32,
+        next: *mut WaveHdr,
+        reserved: usize,
+    }
+
+    #[repr(C)]
+    struct MmTime {
+        kind: u32,
+        value: u32,
+        extra: u32,
+    }
+
+    #[link(name = "winmm")]
+    extern "system" {
+        fn waveOutOpen(h: *mut isize, device: u32, fmt: *const WaveFormatEx, callback: usize, instance: usize, flags: u32) -> u32;
+        fn waveOutPrepareHeader(h: isize, hdr: *mut WaveHdr, size: u32) -> u32;
+        fn waveOutUnprepareHeader(h: isize, hdr: *mut WaveHdr, size: u32) -> u32;
+        fn waveOutWrite(h: isize, hdr: *mut WaveHdr, size: u32) -> u32;
+        fn waveOutReset(h: isize) -> u32;
+        fn waveOutClose(h: isize) -> u32;
+        fn waveOutGetPosition(h: isize, t: *mut MmTime, size: u32) -> u32;
+    }
+
+    const WAVE_MAPPER: u32 = u32::MAX;
+    const WHDR_DONE: u32 = 1;
+    const TIME_SAMPLES: u32 = 2;
+    /// 4 buffers of 1/20 s: little delay, no gaps.
+    const BUFFERS: usize = 4;
+    const FRAMES: usize = RATE as usize / 20;
+
+    fn done(h: &WaveHdr) -> bool {
+        unsafe { std::ptr::read_volatile(&h.flags) & WHDR_DONE != 0 }
+    }
+
+    pub fn run(mut child: Child, stop: &AtomicBool, pos: &AtomicU64) {
+        let Some(mut out) = child.stdout.take() else { return };
+        let fmt = WaveFormatEx { format_tag: 1, channels: 2, samples_per_sec: RATE, avg_bytes_per_sec: RATE * 4, block_align: 4, bits_per_sample: 16, cb_size: 0 };
+        let mut dev: isize = 0;
+        if unsafe { waveOutOpen(&mut dev, WAVE_MAPPER, &fmt, 0, 0, 0) } != 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        let hsize = std::mem::size_of::<WaveHdr>() as u32;
+        let mut bufs: Vec<Vec<u8>> = (0..BUFFERS).map(|_| vec![0u8; FRAMES * 4]).collect();
+        let mut hdrs: Vec<Box<WaveHdr>> = (0..BUFFERS)
+            .map(|_| Box::new(WaveHdr { data: std::ptr::null_mut(), buffer_length: 0, bytes_recorded: 0, user: 0, flags: WHDR_DONE, loops: 0, next: std::ptr::null_mut(), reserved: 0 }))
+            .collect();
+        let mut prepared = [false; BUFFERS];
+        let mut queued_any = false;
+        let mut ended = false;
+        let mut k = 0;
+        let report = |dev: isize| {
+            let mut t = MmTime { kind: TIME_SAMPLES, value: 0, extra: 0 };
+            if unsafe { waveOutGetPosition(dev, &mut t, std::mem::size_of::<MmTime>() as u32) } == 0 && t.kind == TIME_SAMPLES {
+                pos.store((t.value as f64 / RATE as f64).to_bits(), Ordering::Relaxed);
+            }
+        };
+        while !stop.load(Ordering::Relaxed) && !ended {
+            // Wait for this buffer to be played before filling it again.
+            while !done(&hdrs[k]) && !stop.load(Ordering::Relaxed) {
+                if queued_any {
+                    report(dev);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if prepared[k] {
+                unsafe { waveOutUnprepareHeader(dev, &mut *hdrs[k], hsize) };
+                prepared[k] = false;
+            }
+            let buf = &mut bufs[k];
+            let mut filled = 0;
+            while filled < buf.len() {
+                match out.read(&mut buf[filled..]) {
+                    Ok(0) | Err(_) => {
+                        ended = true;
+                        break;
+                    }
+                    Ok(n) => filled += n,
+                }
+            }
+            let filled = filled / 4 * 4;
+            if filled > 0 {
+                let h = &mut hdrs[k];
+                h.data = buf.as_mut_ptr();
+                h.buffer_length = filled as u32;
+                h.flags = 0;
+                unsafe {
+                    if waveOutPrepareHeader(dev, &mut **h, hsize) == 0 {
+                        prepared[k] = true;
+                        if waveOutWrite(dev, &mut **h, hsize) == 0 {
+                            queued_any = true;
+                        } else {
+                            h.flags = WHDR_DONE;
+                        }
+                    } else {
+                        h.flags = WHDR_DONE;
+                    }
+                }
+            }
+            k = (k + 1) % BUFFERS;
+        }
+        // Let the end play out, unless stopped.
+        while !stop.load(Ordering::Relaxed) && hdrs.iter().any(|h| !done(h)) {
+            report(dev);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        unsafe {
+            waveOutReset(dev);
+            for (i, h) in hdrs.iter_mut().enumerate() {
+                if prepared[i] {
+                    waveOutUnprepareHeader(dev, &mut **h, hsize);
+                }
+            }
+            waveOutClose(dev);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 // ---------- ALSA, loaded at run time (no build-time dependency) ----------
