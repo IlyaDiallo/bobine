@@ -1373,14 +1373,36 @@ fn separate_sound_puts_it_on_a_sound_track() {
 /// cutting the clip keeps it in place; the point is chosen with a click in the player.
 #[test]
 fn progressive_zoom_moves_towards_the_point() {
-    use crate::model::ZoomMove;
+    use crate::model::{zoom_at, ZoomMove};
     use eframe::egui;
-    let z = ZoomMove { start: 2.0, end: 4.0, amount: 2.0, target: [0.25, 0.25] };
-    assert_eq!(z.at(1.0), (1.0, 0.5, 0.5), "not zoomed before");
-    let (zm, cx, cy) = z.at(3.0);
+    let z = ZoomMove { start: 2.0, end: 4.0, amount: 2.0, target: [0.25, 0.25], back: None };
+    let one = |z: &ZoomMove, t| zoom_at(std::slice::from_ref(z), t);
+    assert_eq!(one(&z, 1.0), (1.0, 0.5, 0.5), "not zoomed before");
+    let (zm, cx, cy) = one(&z, 3.0);
     assert!(zm > 1.2 && zm < 1.8 && cx < 0.5 && cy < 0.5, "half way");
-    assert_eq!(z.at(9.0), (2.0, 0.25, 0.25), "stays zoomed on the point");
-    assert_eq!(ZoomMove { target: [0.0, 1.0], ..z.clone() }.at(9.0), (2.0, 0.25, 0.75), "never shows outside the picture");
+    assert_eq!(one(&z, 9.0), (2.0, 0.25, 0.25), "stays zoomed on the point");
+    assert_eq!(one(&ZoomMove { target: [0.0, 1.0], ..z.clone() }, 9.0), (2.0, 0.25, 0.75), "never shows outside the picture");
+    // Back to 1×, then a second zoom; a zoom without way back glides straight to the next point.
+    let back = ZoomMove { back: Some([5.0, 6.0]), ..z.clone() };
+    assert_eq!(one(&back, 4.5), (2.0, 0.25, 0.25));
+    assert_eq!(one(&back, 6.5), (1.0, 0.5, 0.5), "back at 1×");
+    let second = ZoomMove { start: 7.0, end: 8.0, amount: 3.0, target: [0.75, 0.75], back: None };
+    assert_eq!(zoom_at(&[second.clone(), back.clone()], 9.0), (3.0, 0.75, 0.75), "second zoom, in any order");
+    let (zm, cx, _) = zoom_at(&[z.clone(), second.clone()], 7.5);
+    assert!(zm > 2.0 && zm < 3.0 && cx > 0.3 && cx < 0.7, "glides from one point to the other: {zm} {cx}");
+    assert_eq!(zoom_at(&[z.clone(), second.clone()], 6.0), (2.0, 0.25, 0.25), "holds between the two");
+    // Projects saved by 0.4.4 had a single zoom.
+    let old: crate::model::Clip = {
+        let mut v = serde_json::to_value(Project::new(Format::Landscape).make_clip(0, 0, 0.0).unwrap_or_else(|| {
+            let mut p = Project::new(Format::Landscape);
+            let m = color_media(&mut p, [1, 2, 3]);
+            p.make_clip(m, 0, 0.0).unwrap()
+        })).unwrap();
+        v.as_object_mut().unwrap().remove("zooms");
+        v["zoom"] = serde_json::json!({"start": 2.0, "end": 4.0, "amount": 2.0, "target": [0.25, 0.25]});
+        serde_json::from_value(v).unwrap()
+    };
+    assert_eq!(old.zooms, vec![z.clone()]);
 
     // Picture: top-left quarter red, the rest blue.
     let mut p = Project::new(Format::Landscape);
@@ -1389,7 +1411,7 @@ fn progressive_zoom_moves_towards_the_point() {
     let m = p.add_media(Media { id: 0, name: "photo".into(), path: Some("/tmp/x.png".into()), kind: MediaKind::Image, duration: 3600.0, duration_known: true, width: 320, height: 180, has_audio: false, color: [0; 4] });
     let mut c = p.make_clip(m, crate::model::MAIN_TRACK, 0.0).unwrap();
     c.src_out = 6.0;
-    c.zoom = Some(z.clone());
+    c.zooms = vec![z.clone()];
     let cid = p.insert_clip(c);
     let mut store = crate::media::MediaStore::new(TextRenderer::new());
     store.images.insert(m, std::sync::Arc::new(image::RgbaImage::from_fn(320, 180, |x, y| if x < 160 && y < 90 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) })));
@@ -1411,7 +1433,7 @@ fn progressive_zoom_moves_towards_the_point() {
     let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Expert), open: None };
     let mut app = crate::app::App::with_context(&ctx, opts);
     let vid = app.p.clips.iter().find(|c| c.track == crate::model::MAIN_TRACK).unwrap().id;
-    app.p.clip_mut(vid).unwrap().zoom = Some(ZoomMove { start: 0.0, end: 1.0, amount: 2.0, target: [0.5, 0.5] });
+    app.p.clip_mut(vid).unwrap().zooms = vec![ZoomMove { start: 0.0, end: 1.0, amount: 2.0, target: [0.5, 0.5], back: None }];
     app.recovery = None;
     app.sel = Some(vid);
     app.zoom_pick = true;
@@ -1437,7 +1459,7 @@ fn progressive_zoom_moves_towards_the_point() {
     step(&mut app, vec![btn(true)]);
     step(&mut app, vec![btn(false)]);
     step(&mut app, vec![]);
-    let tg = app.p.clip(vid).unwrap().zoom.as_ref().unwrap().target;
+    let tg = app.p.clip(vid).unwrap().zooms[0].target;
     assert!((tg[0] - 0.3).abs() < 0.02 && (tg[1] - 0.2).abs() < 0.02, "point chosen where clicked, got {tg:?}");
     assert!(!app.zoom_pick && !app.playing, "click used for the point, not for playing");
 }
@@ -1533,12 +1555,21 @@ fn zoom_added_from_the_timeline_menu() {
     app.p = p;
     assert!(!app.s.enabled(crate::features::Feature::ZoomIn));
     app.add_zoom_at(ids[1], 5.0); // second clip: 4–8 s
-    let z = app.p.clip(ids[1]).unwrap().zoom.clone().expect("zoom added");
-    assert_eq!((z.start, z.end), (1.0, 4.0), "starts 1 s into the clip, lasts until its end");
+    let z = app.p.clip(ids[1]).unwrap().zooms[0].clone();
+    assert_eq!((z.start, z.end), (1.0, 3.0), "starts 1 s into the clip, full zoom 2 s later");
+    assert!(matches!(z.back, Some([b0, b1]) if b1 <= 4.0 && b0 > 3.0), "back at 1× before the clip ends: {:?}", z.back);
     assert!(app.s.enabled(crate::features::Feature::ZoomIn), "tool switched on");
     assert!(app.zoom_pick && app.sel == Some(ids[1]));
-    app.remove_zoom(ids[1]);
-    assert!(app.p.clip(ids[1]).unwrap().zoom.is_none());
+    // A second zoom on the same clip, then « Revenir à 1× » for the first one.
+    app.add_zoom_at(ids[1], 7.5);
+    assert_eq!(app.p.clip(ids[1]).unwrap().zooms.len(), 2);
+    assert_eq!(app.p.clip(ids[1]).unwrap().zoom_index_at(7.8), Some(1));
+    assert_eq!(app.p.clip(ids[1]).unwrap().zoom_index_at(4.5), Some(0));
+    app.remove_zoom(ids[1], 1);
+    app.zoom_back_at(ids[1], 0, 7.0);
+    assert_eq!(app.p.clip(ids[1]).unwrap().zooms[0].back, Some([3.0, 4.0]));
+    app.remove_zoom(ids[1], 0);
+    assert!(app.p.clip(ids[1]).unwrap().zooms.is_empty());
     app.s.set_enabled(crate::features::Feature::ZoomIn, false);
     app.s.save();
 }

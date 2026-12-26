@@ -174,6 +174,8 @@ pub struct App {
     pub update_now: bool,
     /// Choosing the zoom's target point with a click in the player.
     pub zoom_pick: bool,
+    /// Which zoom of the selected clip the player click sets the point of.
+    pub zoom_edit: usize,
     /// Scroll the clip settings to the zoom section on the next frame.
     pub zoom_focus: bool,
     /// Time under the mouse at the last right click in the timeline.
@@ -309,6 +311,7 @@ impl App {
             upd: None,
             update_now: false,
             zoom_pick: false,
+            zoom_edit: 0,
             zoom_focus: false,
             ctx_time: 0.0,
             title_watch: None,
@@ -1134,8 +1137,9 @@ impl App {
         }
     }
 
-    /// Add a progressive zoom to a clip, starting at time `t` of the film, for 3 s; then wait
-    /// for a click on the point to zoom on in the player.
+    /// Add a progressive zoom to a clip, starting at time `t` of the film: 2 s to zoom in,
+    /// 2 s zoomed, 1.5 s back to 1× (shorter if the clip ends sooner); then wait for a click on
+    /// the point to zoom on in the player. Several zooms can follow each other on a clip.
     pub fn add_zoom_at(&mut self, id: u64, t: f64) {
         let Some(mut c) = self.p.clip(id).cloned() else { return };
         if !self.s.enabled(Feature::ZoomIn) {
@@ -1144,9 +1148,19 @@ impl App {
         }
         let dur = c.duration();
         let a = (t - c.start).clamp(0.0, (dur - 0.5).max(0.0));
-        let b = (a + 3.0).min(dur);
-        let z = ZoomMove { start: c.src_in + a * c.speed, end: c.src_in + b * c.speed, amount: 2.0, target: [0.5, 0.4] };
-        c.zoom = Some(z);
+        let b = (a + 2.0).min(dur);
+        let back = if b + 3.5 <= dur {
+            Some([b + 2.0, b + 3.5])
+        } else if dur - b >= 1.0 {
+            Some([b + (dur - b) * 0.4, dur])
+        } else {
+            None
+        };
+        let src = |l: f64| c.src_in + l * c.speed;
+        let z = ZoomMove { start: src(a), end: src(b), amount: 2.0, target: [0.5, 0.4], back: back.map(|[x, y]| [src(x), src(y)]) };
+        c.zooms.push(z.clone());
+        c.zooms.sort_by(|x, y| x.start.total_cmp(&y.start));
+        self.zoom_edit = c.zooms.iter().position(|x| *x == z).unwrap_or(0);
         self.commit_clip(c.clone(), "Zoom progressif");
         self.show_zoom_settings(id);
         self.zoom_pick = true;
@@ -1164,23 +1178,38 @@ impl App {
         self.zoom_focus = true;
     }
 
-    /// Wait for a click in the player on the point to zoom on.
-    pub fn pick_zoom_point(&mut self, id: u64) {
+    /// Wait for a click in the player on the point zoom number `k` should aim at.
+    pub fn pick_zoom_point(&mut self, id: u64, k: usize) {
         let Some(c) = self.p.clip(id).cloned() else { return };
         self.show_zoom_settings(id);
         self.zoom_pick = true;
-        if let Some(z) = &c.zoom {
-            let local = ((z.start - c.src_in) / c.speed).clamp(0.0, (c.duration() - 0.01).max(0.0));
+        self.zoom_edit = k;
+        if let Some(z) = c.zooms.get(k) {
+            let local = ((z.end - c.src_in) / c.speed).clamp(0.0, (c.duration() - 0.01).max(0.0));
             self.t = c.start + local;
         }
         self.toast("🎯 Cliquez dans l'image du lecteur sur le point où zoomer.", ToastKind::Info);
     }
 
-    pub fn remove_zoom(&mut self, id: u64) {
+    pub fn remove_zoom(&mut self, id: u64, k: usize) {
         let Some(mut c) = self.p.clip(id).cloned() else { return };
-        c.zoom = None;
+        if k < c.zooms.len() {
+            c.zooms.remove(k);
+        }
         self.zoom_pick = false;
+        self.zoom_edit = 0;
         self.commit_clip(c, "Retirer le zoom");
+    }
+
+    /// Zoom number `k` goes back to 1× from time `t` of the film (over 1.5 s at most).
+    pub fn zoom_back_at(&mut self, id: u64, k: usize, t: f64) {
+        let Some(mut c) = self.p.clip(id).cloned() else { return };
+        let s = c.src_time(t.clamp(c.start, c.end()));
+        let Some(z) = c.zooms.get_mut(k) else { return };
+        let b0 = s.max(z.end);
+        let b1 = (b0 + 1.5 * c.speed).min(c.src_out).max(b0 + 0.1);
+        z.back = Some([b0, b1]);
+        self.commit_clip(c, "Zoom progressif");
     }
 
     /// Change the place of a clip on the magnetic track (0 = first).
@@ -2151,7 +2180,7 @@ impl App {
         let t = self.cur_time();
         let frame_idx = (t * self.p.fps).floor() as i64;
         // While choosing the zoom's point, the selected clip is shown without its zoom.
-        let picking = self.zoom_pick && self.mode == PlayerMode::Project && self.sel.and_then(|id| self.p.clip(id)).is_some_and(|c| c.zoom.is_some());
+        let picking = self.zoom_pick && self.mode == PlayerMode::Project && self.sel.and_then(|id| self.p.clip(id)).is_some_and(|c| !c.zooms.is_empty());
         let key = (self.rev * 2 + picking as u64, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
         // Pictures made in the background since last time.
         if let Some(d) = self.pv.as_ref().and_then(|w| w.latest()) {
@@ -2193,7 +2222,7 @@ impl App {
                 let mut copy = self.p.clone();
                 if picking {
                     if let Some(c) = self.sel.and_then(|id| copy.clip_mut(id)) {
-                        c.zoom = None;
+                        c.zooms.clear();
                     }
                 }
                 let p = Arc::new(copy);

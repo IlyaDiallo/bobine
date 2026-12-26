@@ -600,27 +600,29 @@ impl App {
             painter.text(rect.center() + vec2(0.0, 60.0), Align2::CENTER_CENTER, "Placez un fichier sur la frise pour le voir ici", FontId::proportional(15.0), WEAK);
         }
         // Choosing the zoom's target point: a click in the picture sets it.
-        let zoom_clip = self.sel.filter(|_| self.zoom_pick && self.mode == PlayerMode::Project).and_then(|id| self.p.clip(id)).filter(|c| c.zoom.is_some()).cloned();
+        let k = self.zoom_edit;
+        let zoom_clip = self.sel.filter(|_| self.zoom_pick && self.mode == PlayerMode::Project).and_then(|id| self.p.clip(id)).filter(|c| c.zooms.get(k).is_some()).cloned();
         if let (Some(c), Some(sz)) = (&zoom_clip, tex_size) {
             let s = ((rect.width() - 8.0) / sz.x).min((rect.height() - 8.0) / sz.y);
             let r = Rect::from_center_size(rect.center(), sz * s);
-            let z = c.zoom.clone().unwrap();
+            let z = c.zooms[k].clone();
             let mark = pos2(r.left() + z.target[0] * r.width(), r.top() + z.target[1] * r.height());
             // The part of the picture that will fill the screen at full zoom.
-            let (_, cx, cy) = ZoomMove { start: 0.0, end: 0.0, ..z.clone() }.at(1.0);
+            let (_, cx, cy) = z.full();
             #[cfg(test)]
             self.test_rects.push(("player_image".into(), r));
             let view = Rect::from_center_size(pos2(r.left() + cx * r.width(), r.top() + cy * r.height()), r.size() / z.amount.max(1.0));
             painter.rect_stroke(view, 2.0, Stroke::new(2.0, Color32::from_rgb(255, 220, 60)), StrokeKind::Outside);
             painter.circle_stroke(mark, 12.0, Stroke::new(2.5, Color32::from_rgb(255, 220, 60)));
             painter.circle_filled(mark, 3.0, Color32::from_rgb(255, 220, 60));
-            painter.text(r.left_top() + vec2(10.0, 10.0), Align2::LEFT_TOP, "Cliquez sur le point où zoomer", FontId::proportional(15.0), Color32::from_rgb(255, 220, 60));
+            let what = if c.zooms.len() > 1 { format!("Cliquez sur le point où zoomer (zoom {})", k + 1) } else { "Cliquez sur le point où zoomer".to_string() };
+            painter.text(r.left_top() + vec2(10.0, 10.0), Align2::LEFT_TOP, what, FontId::proportional(15.0), Color32::from_rgb(255, 220, 60));
             let resp = resp.on_hover_cursor(egui::CursorIcon::Crosshair);
             if resp.clicked() {
                 if let Some(p) = resp.interact_pointer_pos() {
                     let target = [((p.x - r.left()) / r.width()).clamp(0.0, 1.0), ((p.y - r.top()) / r.height()).clamp(0.0, 1.0)];
                     let mut nc = c.clone();
-                    if let Some(z) = nc.zoom.as_mut() {
+                    if let Some(z) = nc.zooms.get_mut(k) {
                         z.target = target;
                     }
                     self.commit_clip(nc, "Zoom progressif");

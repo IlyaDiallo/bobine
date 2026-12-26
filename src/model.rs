@@ -359,14 +359,26 @@ pub struct Clip {
     /// Change the pitch of the voice only (approximately), leaving the rest of the sound as it is.
     #[serde(default)]
     pub pitch_voice_only: bool,
-    /// Progressive zoom towards a point of the picture.
-    #[serde(default)]
-    pub zoom: Option<ZoomMove>,
+    /// Progressive zooms towards points of the picture, one after the other.
+    #[serde(default, alias = "zoom", deserialize_with = "zoom_list")]
+    pub zooms: Vec<ZoomMove>,
 }
 
-/// "Zoom progressif": between `start` and `end` the picture grows smoothly up to `amount`,
-/// gliding towards `target`, then stays zoomed. Times are in the source file (seconds), so
-/// cutting or trimming the clip keeps the zoom where it was in the film.
+/// Reads the zooms of a project: a list, or the single zoom of projects saved by 0.4.4.
+fn zoom_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ZoomMove>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    match v {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Array(_) => serde_json::from_value(v).map_err(serde::de::Error::custom),
+        _ => serde_json::from_value(v).map(|z| vec![z]).map_err(serde::de::Error::custom),
+    }
+}
+
+/// "Zoom progressif": from `start` the picture grows smoothly, gliding towards `target`, until
+/// `end` where it reaches `amount` (the full zoom). With `back`, it zooms out again between the
+/// two times given and is back at 1× at the second one; without it, it stays zoomed (until the
+/// next zoom, which glides from here). Times are in the source file (seconds), so cutting or
+/// trimming the clip keeps the zooms where they were in the film.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct ZoomMove {
     pub start: f64,
@@ -374,25 +386,81 @@ pub struct ZoomMove {
     pub amount: f32,
     /// The point to zoom on, as fractions of the picture (0..1, from the top left).
     pub target: [f32; 2],
+    /// Zoom out: when it starts, and when the picture is back at 1×.
+    #[serde(default)]
+    pub back: Option<[f64; 2]>,
 }
 
 impl ZoomMove {
-    /// Zoom factor and centre of the view (fractions of the picture) at source time `src_t`.
-    pub fn at(&self, src_t: f64) -> (f32, f32, f32) {
-        let p = if self.end <= self.start {
-            if src_t >= self.end { 1.0 } else { 0.0 }
-        } else {
-            ((src_t - self.start) / (self.end - self.start)).clamp(0.0, 1.0) as f32
-        };
-        let p = p * p * (3.0 - 2.0 * p);
-        let z = 1.0 + (self.amount.max(1.0) - 1.0) * p;
+    /// The view at full zoom: factor and centre (kept inside the picture).
+    pub fn full(&self) -> (f32, f32, f32) {
+        let z = self.amount.max(1.0);
         let half = 0.5 / z;
-        let c = |t: f32| (0.5 + (t - 0.5) * p).clamp(half, 1.0 - half);
-        (z, c(self.target[0]), c(self.target[1]))
+        (z, self.target[0].clamp(half, 1.0 - half), self.target[1].clamp(half, 1.0 - half))
+    }
+
+    /// When this zoom is over (back at 1×, or full zoom reached when it stays).
+    pub fn last_time(&self) -> f64 {
+        self.back.map(|b| b[1]).unwrap_or(self.end)
     }
 }
 
+/// The moments where the view changes, in order: (source time, zoom, centre x, centre y).
+pub fn zoom_keys(zooms: &[ZoomMove]) -> Vec<(f64, f32, f32, f32)> {
+    let mut sorted: Vec<&ZoomMove> = zooms.iter().collect();
+    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut keys: Vec<(f64, f32, f32, f32)> = Vec::new();
+    let mut state = (1.0f32, 0.5f32, 0.5f32);
+    let mut last_t = f64::NEG_INFINITY;
+    let mut push = |keys: &mut Vec<(f64, f32, f32, f32)>, t: f64, s: (f32, f32, f32), last_t: &mut f64| {
+        let t = t.max(*last_t);
+        *last_t = t;
+        keys.push((t, s.0, s.1, s.2));
+    };
+    for z in sorted {
+        push(&mut keys, z.start, state, &mut last_t);
+        state = z.full();
+        push(&mut keys, z.end, state, &mut last_t);
+        if let Some([b0, b1]) = z.back {
+            push(&mut keys, b0, state, &mut last_t);
+            state = (1.0, 0.5, 0.5);
+            push(&mut keys, b1, state, &mut last_t);
+        }
+    }
+    keys
+}
+
+/// Zoom factor and centre of the view (fractions of the picture) at source time `src_t`.
+pub fn zoom_at(zooms: &[ZoomMove], src_t: f64) -> (f32, f32, f32) {
+    let keys = zoom_keys(zooms);
+    let mut prev = (f64::NEG_INFINITY, 1.0f32, 0.5f32, 0.5f32);
+    for k in keys {
+        if src_t < k.0 {
+            if prev.0 == f64::NEG_INFINITY {
+                return (prev.1, prev.2, prev.3);
+            }
+            let p = ((src_t - prev.0) / (k.0 - prev.0)).clamp(0.0, 1.0) as f32;
+            let p = p * p * (3.0 - 2.0 * p);
+            let z = prev.1 + (k.1 - prev.1) * p;
+            let half = 0.5 / z;
+            let c = |a: f32, b: f32| (a + (b - a) * p).clamp(half, 1.0 - half);
+            return (z, c(prev.2, k.2), c(prev.3, k.3));
+        }
+        prev = k;
+    }
+    (prev.1, prev.2, prev.3)
+}
+
 impl Clip {
+    /// The zoom in progress at time `t` of the film (or the next one, or the last one).
+    pub fn zoom_index_at(&self, t: f64) -> Option<usize> {
+        if self.zooms.is_empty() {
+            return None;
+        }
+        let s = self.src_time(t);
+        Some(self.zooms.iter().rposition(|z| z.start <= s).unwrap_or(0))
+    }
+
     pub fn duration(&self) -> f64 {
         ((self.src_out - self.src_in) / self.speed).max(0.0)
     }
@@ -603,7 +671,7 @@ impl Project {
             look: None,
             pitch: 0.0,
             pitch_voice_only: false,
-            zoom: None,
+            zooms: Vec::new(),
         })
     }
 

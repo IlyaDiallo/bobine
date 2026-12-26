@@ -18,6 +18,7 @@ enum Act {
     Transition,
     SeparateSound,
     PlayZoom(f64),
+    AddZoom(f64),
 }
 
 fn filter_row(ui: &mut egui::Ui, f: &mut Filter, local: f64, inside: bool, kf: bool, fr: f64) -> bool {
@@ -277,59 +278,102 @@ impl App {
                         ui.scroll_to_cursor(Some(egui::Align::Min));
                     }
                     let dur = c.duration();
-                    let to_src = |c: &Clip, l: f64| c.src_in + l * c.speed;
-                    let to_local = |c: &Clip, s: f64| ((s - c.src_in) / c.speed).clamp(0.0, dur);
-                    match c.zoom.clone() {
-                        None => {
-                            ui.label(RichText::new("Rapprochez-vous en douceur d'un point de l'image (un visage…) pendant le clip.").small().color(WEAK));
-                            if ui.button("➕ Ajouter un zoom progressif").clicked() {
-                                let a = if inside { local } else { 0.0 }.min((dur - 0.5).max(0.0));
-                                let b = (a + 3.0).min(dur);
-                                c.zoom = Some(ZoomMove { start: to_src(&c, a), end: to_src(&c, b), amount: 2.0, target: [0.5, 0.4] });
-                                self.zoom_pick = true;
+                    let speed = c.speed;
+                    let src_in = c.src_in;
+                    let to_src = move |l: f64| src_in + l * speed;
+                    let to_local = move |sv: f64| ((sv - src_in) / speed).clamp(0.0, dur);
+                    if c.zooms.is_empty() {
+                        ui.label(RichText::new("Rapprochez-vous en douceur d'un point de l'image (un visage…), puis revenez à l'image entière. Vous pouvez en enchaîner plusieurs.").small().color(WEAK));
+                        if ui.button("➕ Ajouter un zoom progressif").clicked() {
+                            acts.push(Act::AddZoom(c.start + if inside { local } else { 0.0 }));
+                        }
+                    }
+                    let n = c.zooms.len();
+                    let mut remove = None;
+                    for k in 0..n {
+                        let mut z = c.zooms[k].clone();
+                        if n > 1 {
+                            if k > 0 {
+                                ui.separator();
+                            }
+                            ui.label(RichText::new(format!("Zoom {}", k + 1)).strong());
+                        }
+                        let mut t = [to_local(z.start), to_local(z.end), z.back.map(|b| to_local(b[0])).unwrap_or(0.0), z.back.map(|b| to_local(b[1])).unwrap_or(0.0)];
+                        let mut back = z.back.is_some();
+                        egui::Grid::new(("zoom", k)).num_columns(3).show(ui, |ui| {
+                            let mut row = |ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f64| {
+                                ui.label(label).on_hover_text(tip);
+                                ui.add(egui::Slider::new(v, 0.0..=dur).custom_formatter(|v, _| fmt_time(v)));
+                                if ui.small_button("📍").on_hover_text("À la ligne rouge").clicked() && inside {
+                                    *v = local;
+                                }
+                                ui.end_row();
+                            };
+                            row(ui, "Départ du zoom", "Le moment où l'image commence à grossir.", &mut t[0]);
+                            row(ui, "Zoom maximal", "Le moment où le grossissement maximal est atteint.", &mut t[1]);
+                            ui.label("Grossissement");
+                            ui.add(egui::Slider::new(&mut z.amount, 1.1..=4.0).step_by(0.1).suffix(" ×"));
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(&mut back, "↩ Revenir à l'image entière (1×)").on_hover_text("Sans retour, l'image reste grossie jusqu'à la fin du clip ou jusqu'au zoom suivant.");
+                            ui.end_row();
+                            if back {
+                                if z.back.is_none() {
+                                    t[2] = (t[1] + 1.0).min(dur);
+                                    t[3] = (t[2] + 1.5).min(dur);
+                                }
+                                row(ui, "Départ du retour", "Le moment où l'image commence à revenir.", &mut t[2]);
+                                row(ui, "Fin (retour à 1×)", "Le moment où l'image entière est revenue.", &mut t[3]);
+                            }
+                        });
+                        // Keep the moments in order, at least 0.1 s apart.
+                        let gap = 0.1f64.min(dur / 4.0);
+                        let m = if back { 4 } else { 2 };
+                        for i in 1..m {
+                            if t[i] < t[i - 1] + gap {
+                                t[i] = (t[i - 1] + gap).min(dur);
                             }
                         }
-                        Some(mut z) => {
-                            let (mut a, mut b) = (to_local(&c, z.start), to_local(&c, z.end));
-                            egui::Grid::new("zoom").num_columns(3).show(ui, |ui| {
-                                ui.label("Début");
-                                ui.add(egui::Slider::new(&mut a, 0.0..=dur).custom_formatter(|v, _| fmt_time(v)));
-                                if ui.small_button("📍").on_hover_text("À la ligne rouge").clicked() && inside {
-                                    a = local;
-                                }
-                                ui.end_row();
-                                ui.label("Fin");
-                                ui.add(egui::Slider::new(&mut b, 0.0..=dur).custom_formatter(|v, _| fmt_time(v)));
-                                if ui.small_button("📍").on_hover_text("À la ligne rouge").clicked() && inside {
-                                    b = local;
-                                }
-                                ui.end_row();
-                                ui.label("Grossissement");
-                                ui.add(egui::Slider::new(&mut z.amount, 1.1..=4.0).step_by(0.1).suffix(" ×"));
-                                ui.end_row();
-                            });
-                            if b < a + 0.1 {
-                                b = (a + 0.1).min(dur);
-                                a = a.min(b - 0.1).max(0.0);
+                        for i in (0..m - 1).rev() {
+                            if t[i] > t[i + 1] - gap {
+                                t[i] = (t[i + 1] - gap).max(0.0);
                             }
-                            z.start = to_src(&c, a);
-                            z.end = to_src(&c, b);
-                            let label = if self.zoom_pick { "🎯 Cliquez sur le point voulu dans le lecteur…" } else { "🎯 Choisir le point visé dans l'image" };
-                            if ui.selectable_label(self.zoom_pick, label).on_hover_text("Puis cliquez dans l'image du lecteur, par exemple sur un visage.").clicked() {
-                                self.zoom_pick = !self.zoom_pick;
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("▶ Voir le zoom").on_hover_text("Lit le passage du zoom").clicked() {
-                                    acts.push(Act::PlayZoom(c.start + (a - 1.0).max(0.0)));
-                                }
-                                if ui.button("🗑 Retirer le zoom").clicked() {
-                                    c.zoom = None;
+                        }
+                        z.start = to_src(t[0]);
+                        z.end = to_src(t[1]);
+                        z.back = if back { Some([to_src(t[2]), to_src(t[3])]) } else { None };
+                        ui.horizontal_wrapped(|ui| {
+                            let picking = self.zoom_pick && self.zoom_edit == k;
+                            let label = if picking { "🎯 Cliquez sur le point dans le lecteur…" } else { "🎯 Point visé" };
+                            if ui.selectable_label(picking, label).on_hover_text("Puis cliquez dans l'image du lecteur, par exemple sur un visage.").clicked() {
+                                if picking {
                                     self.zoom_pick = false;
+                                } else {
+                                    self.zoom_pick = true;
+                                    self.zoom_edit = k;
                                 }
-                            });
-                            if c.zoom.is_some() {
-                                c.zoom = Some(z);
                             }
+                            if ui.button("▶ Voir").on_hover_text("Lit le passage de ce zoom").clicked() {
+                                acts.push(Act::PlayZoom(c.start + (t[0] - 1.0).max(0.0)));
+                            }
+                            if ui.button("🗑").on_hover_text("Retirer ce zoom").clicked() {
+                                remove = Some(k);
+                            }
+                        });
+                        c.zooms[k] = z;
+                    }
+                    if let Some(k) = remove {
+                        c.zooms.remove(k);
+                        self.zoom_pick = false;
+                        self.zoom_edit = 0;
+                    }
+                    if !c.zooms.is_empty() {
+                        ui.add_space(4.0);
+                        let after = c.zooms.iter().map(|z| to_local(z.last_time())).fold(0.0f64, f64::max);
+                        let at = if inside && local > after { local } else { (after + 0.5).min((dur - 0.5).max(0.0)) };
+                        let room = dur - after > 0.6;
+                        if ui.add_enabled(room, egui::Button::new("➕ Enchaîner un autre zoom")).on_hover_text("Ajoute un zoom après le dernier (ou à la ligne rouge si elle est plus loin). Sans retour à 1× avant, l'image glisse directement d'un point à l'autre.").on_disabled_hover_text("Plus de place après le dernier zoom dans ce clip.").clicked() {
+                            acts.push(Act::AddZoom(c.start + at));
                         }
                     }
                 });
@@ -531,6 +575,7 @@ impl App {
                         self.toggle_play();
                     }
                 }
+                Act::AddZoom(t) => self.add_zoom_at(id, t),
                 Act::SeparateSound => {
                     let sel = self.selection();
                     self.separate_sound(&sel);

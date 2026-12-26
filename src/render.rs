@@ -352,8 +352,9 @@ pub fn render_frame(p: &Project, t: f64, w: u32, h: u32, src: &mut dyn FrameSour
                 }
                 _ => match {
                     // Zooming in: read the video bigger (up to its own size) so the zoom stays sharp.
-                    let k = match (&clip.zoom, media.kind) {
-                        (Some(z), MediaKind::Video) if media.width > w => z.amount.clamp(1.0, 3.0).min(media.width as f32 / w as f32),
+                    let most = clip.zooms.iter().map(|z| z.amount).fold(1.0f32, f32::max);
+                    let k = match media.kind {
+                        MediaKind::Video if media.width > w && most > 1.0 => most.clamp(1.0, 3.0).min(media.width as f32 / w as f32),
                         _ => 1.0,
                     };
                     src.frame(media, clip, src_t, (w as f32 * k).round() as u32, (h as f32 * k).round() as u32)
@@ -365,7 +366,7 @@ pub fn render_frame(p: &Project, t: f64, w: u32, h: u32, src: &mut dyn FrameSour
                     None => continue,
                 },
             };
-            let camera = clip.zoom.as_ref().map(|z| z.at(src_t)).filter(|c| c.0 > 1.0001);
+            let camera = Some(crate::model::zoom_at(&clip.zooms, src_t)).filter(|c| !clip.zooms.is_empty() && c.0 > 1.0001);
             draw_layer(&mut canvas, &mut layer, w, h, &source, clip, local, &lp, camera);
         }
     }

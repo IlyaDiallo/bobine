@@ -591,7 +591,7 @@ impl App {
             if c.muted {
                 badges += "🔇";
             }
-            if c.zoom.is_some() {
+            if !c.zooms.is_empty() {
                 badges += "🔍";
             }
             if !badges.is_empty() {
@@ -662,32 +662,42 @@ impl App {
                 pc.line_segment([or.left_top(), or.right_bottom()], Stroke::new(1.5, Color32::from_white_alpha(160)));
                 pc.line_segment([or.left_bottom(), or.right_top()], Stroke::new(1.5, Color32::from_white_alpha(160)));
             }
-            // Progressive zoom: a blue ramp from its start to its end, then a band (stays zoomed).
-            if let Some(z) = &c.zoom {
+            // Progressive zooms: a yellow curve of the zoom level (up = zoomed in), with each
+            // zoom's magnification at its start.
+            if !c.zooms.is_empty() {
                 let gx = |sv: f64| to_x(c.start + (sv - c.src_in) / c.speed).clamp(cr.left(), cr.right());
-                let (xa, xb) = (gx(z.start), gx(z.end));
                 let top = (cr.top() + 22.0).min(cr.bottom() - 6.0);
                 let bot = cr.bottom() - 2.0;
+                let most = c.zooms.iter().map(|z| z.amount).fold(1.0f32, f32::max).max(1.01);
+                let gy = |z: f32| bot - (z - 1.0) / (most - 1.0) * (bot - top);
                 let col = Color32::from_rgb(255, 220, 60);
                 let fill = Color32::from_rgba_unmultiplied(255, 210, 40, 55);
-                if xb > xa + 0.5 {
-                    clip_p.add(Shape::convex_polygon(vec![pos2(xa, bot), pos2(xb, top), pos2(xb, bot)], fill, Stroke::NONE));
+                let mut pts = vec![pos2(cr.left(), bot)];
+                for (t, z, _, _) in crate::model::zoom_keys(&c.zooms) {
+                    pts.push(pos2(gx(t), gy(z)));
                 }
-                if cr.right() > xb + 0.5 {
-                    clip_p.rect_filled(Rect::from_min_max(pos2(xb, top), pos2(cr.right(), bot)), 0.0, fill);
+                let last_y = pts.last().map(|p| p.y).unwrap_or(bot);
+                pts.push(pos2(cr.right(), last_y));
+                for w in pts.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if b.x > a.x + 0.3 {
+                        clip_p.add(Shape::convex_polygon(vec![pos2(a.x, bot), a, b, pos2(b.x, bot)], fill, Stroke::NONE));
+                    }
                 }
-                let pts = vec![pos2(xa, bot), pos2(xb, top), pos2(cr.right(), top)];
                 clip_p.add(Shape::line(pts.clone(), Stroke::new(4.0, Color32::from_black_alpha(140))));
-                clip_p.add(Shape::line(pts, Stroke::new(2.5, col)));
-                clip_p.circle_filled(pos2(xa, bot), 3.5, col);
-                clip_p.circle_filled(pos2(xb, top), 3.5, col);
-                let label = format!("🔍 {}×", (z.amount * 10.0).round() / 10.0);
-                let lx = (xa + 4.0).min(cr.right() - 44.0).max(cr.left() + 2.0);
+                clip_p.add(Shape::line(pts.clone(), Stroke::new(2.5, col)));
+                for p in &pts[1..pts.len() - 1] {
+                    clip_p.circle_filled(*p, 3.0, col);
+                }
                 if cr.width() > 50.0 && cr.height() > 34.0 {
-                    let g = clip_p.layout_no_wrap(label, FontId::proportional(11.0), Color32::from_rgb(30, 24, 0));
-                    let lr = Rect::from_min_size(pos2(lx, top - 2.0), g.size() + vec2(6.0, 2.0));
-                    clip_p.rect_filled(lr, 3.0, col);
-                    clip_p.galley(lr.min + vec2(3.0, 1.0), g, Color32::from_rgb(30, 24, 0));
+                    for z in &c.zooms {
+                        let lx = (gx(z.start) + 4.0).min(cr.right() - 44.0).max(cr.left() + 2.0);
+                        let label = format!("🔍 {}×", (z.amount * 10.0).round() / 10.0);
+                        let g = clip_p.layout_no_wrap(label, FontId::proportional(11.0), Color32::from_rgb(30, 24, 0));
+                        let lr = Rect::from_min_size(pos2(lx, top - 2.0), g.size() + vec2(6.0, 2.0));
+                        clip_p.rect_filled(lr, 3.0, col);
+                        clip_p.galley(lr.min + vec2(3.0, 1.0), g, Color32::from_rgb(30, 24, 0));
+                    }
                 }
             }
             // Keyframes.
@@ -865,52 +875,58 @@ impl App {
             let visual = self.p.clip(id).and_then(|c| self.p.media(c.media)).map(|m| m.kind.is_visual() && m.kind != MediaKind::Title).unwrap_or(false);
             if visual {
                 ui.separator();
-                let zoom = self.p.clip(id).and_then(|c| c.zoom.clone());
-                if zoom.is_none() {
-                    if ui.button("🔍 Ajouter un zoom progressif ici").on_hover_text("Rapprochez-vous en douceur d'un point de l'image (un visage…), à partir de cet endroit du clip.").clicked() {
-                        self.add_zoom_at(id, self.ctx_time);
-                        ui.close();
-                    }
-                } else {
-                    ui.menu_button("🔍 Zoom progressif", |ui| {
-                        if ui.button("✏ Régler le début, la fin et le grossissement").clicked() {
+                let here = self.ctx_time;
+                let k = self.p.clip(id).and_then(|c| c.zoom_index_at(here));
+                if ui.button("🔍 Ajouter un zoom progressif ici").on_hover_text("Rapprochez-vous en douceur d'un point de l'image (un visage…), à partir de cet endroit du clip. Plusieurs zooms peuvent s'enchaîner.").clicked() {
+                    self.add_zoom_at(id, here);
+                    ui.close();
+                }
+                if let (Some(k), Some(c)) = (k, self.p.clip(id).cloned()) {
+                    let many = c.zooms.len() > 1;
+                    let title = if many { format!("🔍 Zoom {} (sous la souris)", k + 1) } else { "🔍 Zoom progressif".to_string() };
+                    ui.menu_button(title, |ui| {
+                        if ui.button("✏ Régler les moments et le grossissement").clicked() {
+                            self.zoom_edit = k;
                             self.show_zoom_settings(id);
                             ui.close();
                         }
                         if ui.button("🎯 Changer le point visé").clicked() {
-                            self.pick_zoom_point(id);
+                            self.pick_zoom_point(id, k);
                             ui.close();
                         }
-                        if let Some(c) = self.p.clip(id).cloned() {
-                            let z = zoom.as_ref().unwrap();
-                            let local = (z.start - c.src_in) / c.speed;
-                            let from = local.max(0.0);
-                            if ui.button("⏩ Faire commencer le zoom ici").clicked() {
-                                let mut nc = c.clone();
-                                let t_src = nc.src_time(self.ctx_time.clamp(nc.start, nc.end()));
-                                if let Some(zz) = nc.zoom.as_mut() {
-                                    let len = zz.end - zz.start;
-                                    zz.start = t_src;
-                                    zz.end = (t_src + len).min(nc.src_out);
-                                    if zz.end < zz.start + 0.1 {
-                                        zz.start = (zz.end - 0.1).max(nc.src_in);
-                                    }
+                        if ui.button("⏩ Faire commencer ce zoom ici").clicked() {
+                            let mut nc = c.clone();
+                            let t_src = nc.src_time(here.clamp(nc.start, nc.end()));
+                            let src_out = nc.src_out;
+                            if let Some(z) = nc.zooms.get_mut(k) {
+                                let d = t_src - z.start;
+                                let shift = d.min(src_out - z.last_time()).max(-z.start);
+                                z.start += shift;
+                                z.end += shift;
+                                if let Some(b) = z.back.as_mut() {
+                                    b[0] += shift;
+                                    b[1] += shift;
                                 }
-                                self.commit_clip(nc, "Zoom progressif");
-                                ui.close();
                             }
-                            if ui.button("▶ Voir le zoom").clicked() {
-                                self.zoom_pick = false;
-                                self.mode = PlayerMode::Project;
-                                self.t = c.start + (from - 1.0).max(0.0);
-                                if !self.playing {
-                                    self.toggle_play();
-                                }
-                                ui.close();
-                            }
+                            self.commit_clip(nc, "Zoom progressif");
+                            ui.close();
                         }
-                        if ui.button("🗑 Retirer le zoom").clicked() {
-                            self.remove_zoom(id);
+                        if ui.button("↩ Revenir à 1× à partir d'ici").on_hover_text("L'image revient à sa taille normale en 1,5 seconde à partir de cet endroit.").clicked() {
+                            self.zoom_back_at(id, k, here);
+                            ui.close();
+                        }
+                        if ui.button("▶ Voir le zoom").clicked() {
+                            let local = (c.zooms[k].start - c.src_in) / c.speed;
+                            self.zoom_pick = false;
+                            self.mode = PlayerMode::Project;
+                            self.t = c.start + (local - 1.0).max(0.0);
+                            if !self.playing {
+                                self.toggle_play();
+                            }
+                            ui.close();
+                        }
+                        if ui.button("🗑 Retirer ce zoom").clicked() {
+                            self.remove_zoom(id, k);
                             ui.close();
                         }
                     });
