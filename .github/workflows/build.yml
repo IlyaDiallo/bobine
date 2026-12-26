@@ -42,6 +42,12 @@ jobs:
           cp target/release/bobine README.md dist/bobine/
           mkdir -p dist/bobine/licences && cp assets/fonts/*.txt dist/bobine/licences/ && cp assets/emoji/LICENSE-GRAPHICS.txt dist/bobine/licences/twemoji-LICENSE-GRAPHICS.txt
           tar -C dist -czf bobine-${{ matrix.name }}.tar.gz bobine
+      - name: Debian / Ubuntu package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+          cp target/debian/*.deb bobine-installation-${{ matrix.name }}.deb
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -52,10 +58,23 @@ jobs:
           Copy-Item assets/fonts/*.txt dist/bobine/licences/
           Copy-Item assets/emoji/LICENSE-GRAPHICS.txt dist/bobine/licences/twemoji-LICENSE-GRAPHICS.txt
           Compress-Archive -Path dist/bobine -DestinationPath bobine-${{ matrix.name }}.zip
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; }
+          if (-not (Test-Path $iscc)) { $iscc = "$env:ProgramFiles\Inno Setup 6\ISCC.exe" }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" installer\bobine.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item dist\bobine-installation-windows-x86_64.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: bobine-${{ matrix.name }}
-          path: bobine-${{ matrix.name }}.*
+          path: |
+            bobine-${{ matrix.name }}.*
+            bobine-installation-*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

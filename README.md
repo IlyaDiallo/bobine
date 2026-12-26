@@ -9,11 +9,17 @@ au fur et à mesure (niveaux Débutant, Intermédiaire, Expert, ou outil par out
 Les versions prêtes à l'emploi pour **Linux** et **Windows** se trouvent dans l'onglet
 **Releases** du dépôt.
 
-- Linux : décompressez `bobine-linux-x86_64.tar.gz` puis lancez `bobine`.
-- Windows : décompressez `bobine-windows-x86_64.zip` puis lancez `bobine.exe`.
+- **Windows** : téléchargez `bobine-installation-windows-x86_64.exe` et double-cliquez
+  dessus. Bobine s'installe sans mot de passe administrateur, avec son icône dans le menu
+  Démarrer (et sur le bureau si vous le souhaitez). Il se désinstalle depuis les Paramètres.
+- **Ubuntu, Debian, Linux Mint, Pop!_OS** : téléchargez `bobine-installation-linux-x86_64.deb`
+  et ouvrez-le (double-clic) : Bobine s'installe avec son icône, et FFmpeg avec lui.
+- Sans installation : décompressez `bobine-linux-x86_64.tar.gz` ou
+  `bobine-windows-x86_64.zip` puis lancez `bobine` (sous Linux, Bobine s'ajoute alors
+  au menu des applications).
 
-Au premier lancement, Bobine propose d'installer FFmpeg en un clic (nécessaire pour lire
-les vidéos, le son et exporter).
+Si FFmpeg (nécessaire pour lire les vidéos, le son et exporter) n'est pas sur l'ordinateur,
+Bobine le télécharge tout seul au premier lancement, sans rien demander.
 
 ## Fonctions principales
 

@@ -944,3 +944,59 @@ fn zip_import_takes_photos_out() {
     assert!(app.p.media.iter().all(|m| m.kind == MediaKind::Image));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A computer in light mode (common on Windows) must not turn bold texts black on the dark window.
+#[test]
+fn light_system_theme_keeps_texts_light() {
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    let mut strong = egui::Color32::BLACK;
+    let mut panel = egui::Color32::WHITE;
+    for k in 0..3 {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 880.0)));
+        input.time = Some(k as f64 * 0.016);
+        input.system_theme = Some(egui::Theme::Light);
+        let mut out = ctx.run_ui(input, |ui| {
+            app.draw(ui);
+            strong = ui.visuals().strong_text_color();
+            panel = ui.visuals().panel_fill;
+        });
+        out.textures_delta.clear();
+    }
+    assert!(strong.r() > 200 && strong.g() > 200, "bold text is light, got {strong:?}");
+    assert!(panel.r() < 60, "window stays dark, got {panel:?}");
+}
+
+/// Writes the icon files used by the installers (run by hand after changing the drawing:
+/// `cargo test make_icon_files -- --ignored`).
+#[test]
+#[ignore]
+fn make_icon_files() {
+    use image::codecs::ico::{IcoEncoder, IcoFrame};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon");
+    std::fs::create_dir_all(&dir).unwrap();
+    for s in [48, 128, 256, 512] {
+        crate::icon::draw(s).save(dir.join(format!("bobine-{s}.png"))).unwrap();
+    }
+    let frames: Vec<IcoFrame> = [16u32, 24, 32, 48, 64, 128, 256]
+        .iter()
+        .map(|&s| {
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(crate::icon::draw(s)).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+            IcoFrame::with_encoded(png, s, s, image::ExtendedColorType::Rgba8).unwrap()
+        })
+        .collect();
+    IcoEncoder::new(std::fs::File::create(dir.join("bobine.ico")).unwrap()).encode_images(&frames).unwrap();
+}
+
+#[test]
+fn icon_draws() {
+    let img = crate::icon::draw(64);
+    assert_eq!(img.get_pixel(0, 0)[3], 0, "transparent corner");
+    let c = img.get_pixel(20, 12);
+    assert!(c[0] > 200 && c[1] > 100 && c[2] < 120, "orange reel, got {c:?}");
+}

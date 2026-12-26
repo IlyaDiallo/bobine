@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bobine
+GenericName=Montage vidéo
+Comment=Montage vidéo simple à prendre en main
+Exec=bobine %f
+Icon=bobine
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=vidéo;montage;film;video;editor;
+StartupWMClass=bobine

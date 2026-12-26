@@ -3,8 +3,10 @@
 mod anim;
 mod app;
 mod audio;
+mod desktop;
 mod emoji;
 mod export;
+mod icon;
 mod features;
 mod ffmpeg_install;
 mod mlt;
@@ -57,7 +59,8 @@ fn main() -> eframe::Result {
         .with_title("Bobine – montage vidéo")
         .with_app_id("bobine")
         .with_inner_size([1440.0, 880.0])
-        .with_min_inner_size([980.0, 620.0]);
+        .with_min_inner_size([980.0, 620.0])
+        .with_icon(std::sync::Arc::new(icon::window_icon()));
     if shot {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
@@ -76,6 +79,7 @@ fn main() -> eframe::Result {
     }
     if !shot {
         safety::start_session();
+        desktop::register();
     }
     let r = eframe::run_native("bobine", native, Box::new(move |cc| Ok(Box::new(app::App::new(cc, opts)))));
     if let Err(e) = &r {

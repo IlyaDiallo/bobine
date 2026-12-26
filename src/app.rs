@@ -316,6 +316,11 @@ impl App {
                 .and_then(|s| serde_json::from_str::<Project>(&s).ok())
                 .filter(|p| !p.clips.is_empty() || !p.media.is_empty());
         }
+        // FFmpeg (needed for videos and sound) installs itself the first time, without a question.
+        let auto_ffmpeg = !cfg!(test) && opts.screenshot.is_none() && std::env::var_os("BOBINE_NO_AUTO_FFMPEG").is_none();
+        if auto_ffmpeg && media::tools().is_none() && crate::ffmpeg_install::sources().is_ok() {
+            app.start_ffmpeg_install();
+        }
         if let Some(path) = opts.open {
             app.open_path(path);
         } else if opts.demo {
@@ -748,7 +753,7 @@ impl App {
                 c.request_repaint();
             }
         }));
-        self.toast("⬇ Téléchargement de FFmpeg lancé : vous pouvez continuer à travailler.", ToastKind::Info);
+        self.toast("⬇ Installation de FFmpeg (pour les vidéos et le son) : vous pouvez déjà travailler.", ToastKind::Info);
     }
 
     pub fn ffmpeg_installing(&self) -> bool {
@@ -2067,6 +2072,8 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.active.bg_fill = Color32::from_rgb(70, 76, 90);
     v.widgets.active.weak_bg_fill = Color32::from_rgb(70, 76, 90);
     ctx.set_global_style(style);
+    // Always dark, even when the computer is in light mode (else bold texts turn black).
+    ctx.set_theme(egui::ThemePreference::Dark);
 }
 
 impl eframe::App for App {
