@@ -1271,3 +1271,58 @@ fn voice_pitch_changes_without_speed() {
     assert!((mid.len() as f64 / 48000.0 - 2.0).abs() < 0.1, "same length");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Recent projects appear as cards at the top of the welcome screen; a click opens the project.
+#[test]
+fn welcome_recent_project_cards_open_projects() {
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let dir = std::env::temp_dir().join("bobine-recent-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for name in ["Vacances à la mer", "Anniversaire de Léa", "Fourmis"] {
+        let mut p = Project::new(Format::Landscape);
+        p.name = name.into();
+        let m = p.add_media(Media { id: 0, name: "fond".into(), path: None, kind: MediaKind::Color, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [200, 30, 30, 255] });
+        let c = p.make_clip(m, crate::model::MAIN_TRACK, 0.0).unwrap();
+        p.insert_clip(c);
+        let f = dir.join(format!("{name}.bobine"));
+        std::fs::write(&f, serde_json::to_string(&p).unwrap()).unwrap();
+        paths.push(f.to_string_lossy().into_owned());
+    }
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.s.recent = paths.clone();
+    app.s.recent.push("/nulle/part/disparu.bobine".into());
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..4 {
+        step(&mut app, vec![]);
+    }
+    let cards: Vec<_> = app.test_rects.iter().filter(|(n, _)| n.starts_with("recent")).cloned().collect();
+    assert_eq!(cards.len(), 3, "one card per existing project (the missing one is left out)");
+    let (_, r) = cards.iter().find(|(n, _)| n == "recent1").unwrap().clone();
+    assert!(r.top() < 400.0, "cards near the top of the welcome screen, got {r:?}");
+    let c = r.center();
+    let btn = |pressed| egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(c)]);
+    step(&mut app, vec![btn(true)]);
+    step(&mut app, vec![btn(false)]);
+    step(&mut app, vec![]);
+    assert_eq!(app.path.as_ref().map(|p| p.to_string_lossy().into_owned()), Some(paths[1].clone()), "the clicked project is open");
+    assert_eq!(app.p.name, "Anniversaire de Léa");
+    assert_eq!(app.s.recent[0], paths[1], "now first in the list");
+    app.s.recent.clear();
+    app.s.save();
+}

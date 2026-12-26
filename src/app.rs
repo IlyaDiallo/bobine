@@ -353,8 +353,12 @@ impl App {
                 app.check_update(false);
             }
         }
+        let reopen = app.s.reopen_last && app.recovery.is_none() && opts.screenshot.is_none() && !opts.demo && !cfg!(test);
+        let last = app.recent_projects().into_iter().next();
         if let Some(path) = opts.open {
             app.open_path(path);
+        } else if let (true, Some(last)) = (reopen, last) {
+            app.open_path(last.into());
         } else if opts.demo {
             app.build_demo();
         }
@@ -1571,6 +1575,23 @@ impl App {
             }
             Err(e) => self.toast(format!("⚠ Impossible d'ouvrir ce projet : {e}"), ToastKind::Warn),
         }
+    }
+
+    /// Recent projects that still exist, newest first.
+    pub fn recent_projects(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.s.recent.iter().filter(|p| std::path::Path::new(p).exists() && seen.insert(p.as_str())).cloned().collect()
+    }
+
+    /// Open a recent project (after offering to save the current one).
+    pub fn open_recent(&mut self, path: &str) {
+        self.pending_open_path = Some(path.into());
+        self.request(Pending::Open);
+    }
+
+    pub fn forget_recent(&mut self, path: &str) {
+        self.s.recent.retain(|x| x != path);
+        self.s.save();
     }
 
     fn remember_recent(&mut self, path: &std::path::Path) {

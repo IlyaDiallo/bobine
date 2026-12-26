@@ -210,6 +210,9 @@ pub struct Settings {
     /// Settings of the last title changed: new titles start with them (text excepted).
     #[serde(default)]
     pub title_defaults: Option<TitleDefaults>,
+    /// Reopen the last project when Bobine starts.
+    #[serde(default)]
+    pub reopen_last: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -310,6 +313,7 @@ impl Default for Settings {
             auto_update: true,
             last_update_check: 0,
             title_defaults: None,
+            reopen_last: false,
         }
     }
 }

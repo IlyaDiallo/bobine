@@ -100,6 +100,29 @@ impl App {
             if ui.button(if compact { "📂" } else { "📂 Ouvrir" }).on_hover_text("Ouvrir un projet enregistré (Ctrl+O)").clicked() {
                 self.request(Pending::Open);
             }
+            let recent = self.recent_projects();
+            if !recent.is_empty() {
+                ui.menu_button(if compact { "🕘" } else { "🕘 Récents" }, |ui| {
+                    ui.set_min_width(260.0);
+                    ui.label(RichText::new("Projets récents").small().color(WEAK));
+                    for r in &recent {
+                        let current = self.path.as_ref().map(|p| p.to_string_lossy() == r.as_str()).unwrap_or(false);
+                        let b = ui.add_enabled(!current, egui::Button::new(format!("🎬 {}", project_name(r))).frame(false)).on_hover_text(r.as_str());
+                        if b.clicked() {
+                            self.open_recent(r);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    let mut auto = self.s.reopen_last;
+                    if ui.checkbox(&mut auto, "Rouvrir le dernier projet au démarrage").changed() {
+                        self.s.reopen_last = auto;
+                        self.s.save();
+                    }
+                })
+                .response
+                .on_hover_text("Rouvrir un projet récent");
+            }
             if ui.button("💾 Enregistrer").on_hover_text("Enregistrer le projet (Ctrl+S)").clicked() {
                 self.save(false);
             }
@@ -705,6 +728,7 @@ impl App {
                 ui.label(RichText::new("Bienvenue 👋").size(30.0).strong());
                 ui.label(RichText::new("Créez votre vidéo en quatre étapes : importer, placer, couper, exporter.").size(16.0).color(WEAK));
                 ui.add_space(18.0);
+                self.recent_cards(ui);
                 ui.label(RichText::new("1. Choisissez la forme de votre vidéo").strong().size(16.0));
                 ui.add_space(6.0);
                 let card = vec2(128.0, 118.0);
@@ -746,18 +770,90 @@ impl App {
                         self.request(Pending::Open);
                     }
                 });
-                let recent: Vec<String> = self.s.recent.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
-                if !recent.is_empty() {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Projets récents").strong().color(WEAK));
-                    for r in recent {
-                        let name = std::path::Path::new(&r).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        if ui.link(format!("📄 {name}")).on_hover_text(&r).clicked() {
-                            self.open_path(r.into());
-                        }
-                    }
-                }
             });
         });
+    }
+
+    /// "Reprendre un projet": the recent projects as large cards at the top of the welcome screen.
+    fn recent_cards(&mut self, ui: &mut egui::Ui) {
+        let recent = self.recent_projects();
+        if recent.is_empty() {
+            return;
+        }
+        ui.label(RichText::new("Reprendre un projet").strong().size(16.0));
+        ui.add_space(6.0);
+        let card = vec2(250.0, 66.0);
+        let gap = 10.0;
+        let per_row = (((ui.available_width() + gap) / (card.x + gap)).floor() as usize).clamp(1, 3);
+        let mut open = None;
+        let mut forget = None;
+        for (row, chunk) in recent.chunks(per_row).enumerate() {
+            let total = chunk.len() as f32 * card.x + (chunk.len() as f32 - 1.0) * gap;
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                for (k, r) in chunk.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(card, Sense::click());
+                    #[cfg(test)]
+                    self.test_rects.push((format!("recent{}", row * per_row + k), rect));
+                    let first = row == 0 && k == 0;
+                    let p = ui.painter();
+                    p.rect_filled(rect, 10.0, if resp.hovered() { BG2 } else { BG1 });
+                    p.rect_stroke(rect, 10.0, Stroke::new(if first { 2.0 } else { 1.0 }, if first { ACCENT } else { BG3 }), StrokeKind::Inside);
+                    p.text(pos2(rect.left() + 14.0, rect.center().y), Align2::LEFT_CENTER, "🎬", FontId::proportional(22.0), if first { ACCENT } else { TEXT });
+                    p.text(pos2(rect.left() + 48.0, rect.top() + 22.0), Align2::LEFT_CENTER, shorten(&project_name(r), 24), FontId::proportional(15.0), TEXT);
+                    p.text(pos2(rect.left() + 48.0, rect.top() + 45.0), Align2::LEFT_CENTER, modified_ago(r), FontId::proportional(12.0), WEAK);
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{r}\nClic droit : retirer de la liste"));
+                    if resp.clicked() {
+                        open = Some(r.clone());
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("✖ Retirer de la liste").on_hover_text("Le fichier du projet n'est pas supprimé.").clicked() {
+                            forget = Some(r.clone());
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(gap - ui.spacing().item_spacing.x);
+                }
+            });
+            ui.add_space(gap - ui.spacing().item_spacing.y);
+        }
+        let mut auto = self.s.reopen_last;
+        if ui.checkbox(&mut auto, "Rouvrir automatiquement le dernier projet au démarrage").changed() {
+            self.s.reopen_last = auto;
+            self.s.save();
+        }
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(RichText::new("…ou commencez une nouvelle vidéo").size(15.0).color(WEAK));
+        ui.add_space(8.0);
+        if let Some(r) = open {
+            self.open_recent(&r);
+        }
+        if let Some(r) = forget {
+            self.forget_recent(&r);
+        }
+    }
+}
+
+fn project_name(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
+/// "modifié il y a 3 jours" from the file's date.
+fn modified_ago(path: &str) -> String {
+    let Some(age) = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()) else {
+        return String::new();
+    };
+    let s = age.as_secs();
+    let plural = |n: u64, one: &str, many: &str| if n > 1 { format!("{n} {many}") } else { format!("{n} {one}") };
+    match s {
+        0..=59 => "modifié à l'instant".into(),
+        60..=3599 => format!("modifié il y a {}", plural(s / 60, "minute", "minutes")),
+        3600..=86_399 => format!("modifié il y a {}", plural(s / 3600, "heure", "heures")),
+        86_400..=172_799 => "modifié hier".into(),
+        172_800..=1_209_599 => format!("modifié il y a {} jours", s / 86_400),
+        1_209_600..=5_183_999 => format!("modifié il y a {} semaines", s / 604_800),
+        _ => format!("modifié il y a {}", plural(s / 2_592_000, "mois", "mois")),
     }
 }
