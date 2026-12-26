@@ -17,7 +17,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BOBINE_DATA_DIR") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     if cfg!(windows) {
         if let Some(d) = std::env::var_os("LOCALAPPDATA") {
             return PathBuf::from(d).join("Bobine");

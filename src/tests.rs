@@ -1504,3 +1504,18 @@ fn clips_change_order_on_the_magnetic_track() {
     app.move_clip_place(ids[2], 1);
     assert_eq!(app.p.main_order(), vec![ids[0], ids[2], ids[1]]);
 }
+
+/// Windows has no HOME: the settings (recent projects, level, title defaults…) must still be kept.
+#[test]
+fn settings_are_kept_on_windows_too() {
+    use crate::features::Settings;
+    use std::path::PathBuf;
+    let win = |k: &str| match k {
+        "APPDATA" => Some(r"C:\Users\Léa\AppData\Roaming".into()),
+        "USERPROFILE" => Some(r"C:\Users\Léa".into()),
+        _ => None,
+    };
+    assert_eq!(Settings::path_for(true, win), Some(PathBuf::from(r"C:\Users\Léa\AppData\Roaming").join("Bobine").join("settings.json")));
+    let linux = |k: &str| if k == "HOME" { Some("/home/lea".into()) } else { None };
+    assert_eq!(Settings::path_for(false, linux), Some(PathBuf::from("/home/lea/.config/bobine/settings.json")));
+}

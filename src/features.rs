@@ -346,10 +346,22 @@ impl Settings {
     }
 
     fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("bobine").join("settings.json"))
+        Self::path_for(cfg!(windows), |k| std::env::var_os(k))
+    }
+
+    /// Where the settings file lives, from the environment (Windows has no HOME: the settings
+    /// go to the person's roaming application folder).
+    pub fn path_for(windows: bool, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+        if let Some(base) = env("XDG_CONFIG_HOME") {
+            return Some(PathBuf::from(base).join("bobine").join("settings.json"));
+        }
+        if windows {
+            if let Some(d) = env("APPDATA").or_else(|| env("LOCALAPPDATA")) {
+                return Some(PathBuf::from(d).join("Bobine").join("settings.json"));
+            }
+        }
+        let home = env("HOME").or_else(|| env("USERPROFILE"))?;
+        Some(PathBuf::from(home).join(".config").join("bobine").join("settings.json"))
     }
 
     pub fn load() -> Self {

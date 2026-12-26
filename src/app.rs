@@ -220,7 +220,7 @@ impl App {
             s.set_level(l);
         }
         let text = TextRenderer::new();
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
         let videos = ["Vidéos", "Videos"].iter().map(|d| PathBuf::from(&home).join(d)).find(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from(&home));
         let mut app = App {
             p: Project::new(Format::Landscape),
