@@ -1441,3 +1441,66 @@ fn progressive_zoom_moves_towards_the_point() {
     assert!((tg[0] - 0.3).abs() < 0.02 && (tg[1] - 0.2).abs() < 0.02, "point chosen where clicked, got {tg:?}");
     assert!(!app.zoom_pick && !app.playing, "click used for the point, not for playing");
 }
+
+/// Swapping two clips at the start of the film: drag the second before the first (the others
+/// make room as it moves), or use « Mettre avant le clip précédent ». A title on top follows its clip.
+#[test]
+fn clips_change_order_on_the_magnetic_track() {
+    use eframe::egui;
+    let (mut p, ids) = three_clips();
+    p.clip_mut(ids[1]).unwrap().src_out = 2.0; // second clip 2 s long
+    p.pack();
+    let tm = p.add_media(Media { id: 0, name: "Titre".into(), path: None, kind: MediaKind::Title, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0; 4] });
+    let mut title = p.make_clip(tm, 2, 4.5).unwrap();
+    title.src_out = 1.0;
+    let title = p.insert_clip(title);
+    assert!(p.move_to_place(ids[1], 0));
+    assert_eq!(p.main_order(), vec![ids[1], ids[0], ids[2]]);
+    assert_eq!((p.clip(ids[1]).unwrap().start, p.clip(ids[0]).unwrap().start, p.clip(ids[2]).unwrap().start), (0.0, 2.0, 6.0));
+    assert_eq!(p.clip(title).unwrap().start, 0.5, "the title moved with its clip");
+    assert!(!p.move_to_place(ids[1], 0), "already first");
+
+    // With the mouse.
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let (p, ids) = three_clips();
+    app.p = p;
+    app.rev += 1;
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..4 {
+        step(&mut app, vec![]);
+    }
+    let row = app.test_rects.iter().find(|(n, _)| n == &format!("track{}", crate::model::MAIN_TRACK)).map(|x| x.1).expect("video track shown");
+    let at = |sec: f64| egui::pos2(row.left() + row.width() * sec as f32, row.center().y);
+    let btn = |p, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // Grab the second clip (4–8 s) in its middle and bring it to the very start.
+    step(&mut app, vec![egui::Event::PointerMoved(at(6.0))]);
+    step(&mut app, vec![btn(at(6.0), true)]);
+    for k in 1..=12 {
+        let s = 6.0 - k as f64 * 0.5;
+        step(&mut app, vec![egui::Event::PointerMoved(at(s.max(0.2)))]);
+    }
+    step(&mut app, vec![btn(at(0.2), false)]);
+    step(&mut app, vec![]);
+    assert_eq!(app.p.main_order(), vec![ids[1], ids[0], ids[2]], "second clip now first");
+    assert_eq!(app.p.clip(ids[0]).unwrap().start, 4.0);
+    app.do_undo();
+    assert_eq!(app.p.main_order(), ids, "one undo puts them back");
+    // And with the menu.
+    app.move_clip_place(ids[2], 1);
+    assert_eq!(app.p.main_order(), vec![ids[0], ids[2], ids[1]]);
+}

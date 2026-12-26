@@ -756,6 +756,72 @@ impl Project {
     }
 
     /// Clips on other tracks lying inside the time range of `id` (same place in the film).
+    /// The clips of the main track, in their order.
+    pub fn main_order(&self) -> Vec<u64> {
+        let mut v: Vec<&Clip> = self.clips.iter().filter(|c| c.track == MAIN_TRACK).collect();
+        v.sort_by(|a, b| a.start.total_cmp(&b.start));
+        v.into_iter().map(|c| c.id).collect()
+    }
+
+    /// Where a clip dragged over the magnetic track should go, with the pointer at time `t`:
+    /// it takes the place of a neighbour once the pointer passes that neighbour's middle.
+    pub fn place_for_pointer(&self, id: u64, t: f64) -> usize {
+        let order = self.main_order();
+        let mid = |c: &Clip| c.start + c.duration() * 0.5;
+        let Some(cur) = order.iter().position(|&x| x == id) else {
+            return order.iter().filter_map(|&x| self.clip(x)).filter(|c| mid(c) < t).count();
+        };
+        let mut best = cur;
+        for (i, &x) in order.iter().enumerate() {
+            let Some(c) = self.clip(x) else { continue };
+            if x == id {
+                continue;
+            }
+            if i < cur && t < mid(c) {
+                best = best.min(i);
+            }
+            if i > cur && t > mid(c) {
+                best = if best > cur { best.max(i) } else if best == cur { i } else { best };
+            }
+        }
+        best
+    }
+
+    /// Put a main-track clip at place `k` (0 = first). What sits on top of a clip that moves
+    /// (a title over it, its separated sound) moves with it. Returns true if the order changed.
+    pub fn move_to_place(&mut self, id: u64, k: usize) -> bool {
+        if !self.magnetic || self.clip(id).map(|c| c.track) != Some(MAIN_TRACK) {
+            return false;
+        }
+        let before = self.main_order();
+        let mut order = before.clone();
+        let Some(cur) = order.iter().position(|&x| x == id) else { return false };
+        order.remove(cur);
+        order.insert(k.min(order.len()), id);
+        let riders: Vec<(u64, f64, Vec<u64>)> = order.iter().filter_map(|&m| self.clip(m).map(|c| (m, c.start, self.clips_aligned_with(m)))).collect();
+        for (n, &m) in order.iter().enumerate() {
+            if let Some(c) = self.clip_mut(m) {
+                c.start = n as f64;
+                if n == 0 {
+                    c.transition_len = 0.0;
+                }
+            }
+        }
+        self.pack();
+        let mut moved = std::collections::HashSet::new();
+        for (m, old, on_top) in riders {
+            let delta = self.clip(m).map(|c| c.start).unwrap_or(old) - old;
+            for o in on_top {
+                if moved.insert(o) {
+                    if let Some(c) = self.clip_mut(o) {
+                        c.start = (c.start + delta).max(0.0);
+                    }
+                }
+            }
+        }
+        order != before
+    }
+
     pub fn clips_aligned_with(&self, id: u64) -> Vec<u64> {
         let Some(c) = self.clip(id) else { return Vec::new() };
         let eps = self.frame() * 0.5;

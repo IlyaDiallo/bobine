@@ -1120,6 +1120,18 @@ impl App {
         }
     }
 
+    /// Change the place of a clip on the magnetic track (0 = first).
+    pub fn move_clip_place(&mut self, id: u64, k: usize) {
+        self.checkpoint("Changer l'ordre des clips");
+        if self.p.move_to_place(id, k) {
+            self.sel = Some(id);
+            if let Some(c) = self.p.clip(id) {
+                self.t = c.start;
+            }
+            self.rev += 1;
+        }
+    }
+
     pub fn delete_selected(&mut self, close_gap: bool) {
         let all = self.selection();
         if all.is_empty() {

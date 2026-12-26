@@ -224,6 +224,11 @@ impl App {
             y += heights[k];
         }
         let row_of = |ti: usize| rows.iter().find(|r| r.0 == ti).map(|r| r.1);
+        #[cfg(test)]
+        for (ti, r) in &rows {
+            // Track rows, with x = time 0 and the width of one second (for checks).
+            self.test_rects.push((format!("track{ti}"), Rect::from_min_size(pos2(to_x(0.0), r.top()), vec2(pps, r.height()))));
+        }
         let row_at = |py: f32| rows.iter().find(|r| r.1.y_range().contains(py) && tracks_area.y_range().contains(py)).map(|r| r.0);
 
         // Hit testing.
@@ -337,12 +342,30 @@ impl App {
                                 track = ti;
                             }
                         }
-                        if let Some(c) = self.p.clip_mut(clip) {
-                            c.start = ns.max(0.0);
-                            c.track = track;
+                        if self.p.is_magnetic(track) {
+                            // Magnetic track: the clip changes place with its neighbours as it is dragged.
+                            let ptr = to_t(pos.x).max(0.0);
+                            let k = self.p.place_for_pointer(clip, ptr);
+                            if let Some(c) = self.p.clip_mut(clip) {
+                                if c.track != track {
+                                    c.track = track;
+                                    c.start = -1.0;
+                                }
+                            }
+                            self.p.move_to_place(clip, k);
+                            self.snap_line = None;
+                            self.rev += 1;
+                        } else {
+                            if let Some(c) = self.p.clip_mut(clip) {
+                                c.start = ns.max(0.0);
+                                c.track = track;
+                            }
+                            if self.p.is_magnetic(o.track) {
+                                self.p.pack();
+                            }
+                            self.snap_line = line;
+                            self.rev += 1;
                         }
-                        self.snap_line = line;
-                        self.rev += 1;
                     }
                     DragKind::TrimLeft { clip } => {
                         let Some(o) = orig else { return };
@@ -818,6 +841,19 @@ impl App {
             if self.on(Feature::FreePlacement) && ui.button("⊟ Retirer en laissant un vide").clicked() {
                 self.delete_selected(false);
                 ui.close();
+            }
+            if self.p.clip(id).map(|c| self.p.is_magnetic(c.track)).unwrap_or(false) {
+                let order = self.p.main_order();
+                let place = order.iter().position(|&x| x == id).unwrap_or(0);
+                ui.separator();
+                if ui.add_enabled(place > 0, egui::Button::new("⬅ Mettre avant le clip précédent")).on_hover_text("Échange ce clip avec celui qui est juste avant. Vous pouvez aussi le glisser à sa nouvelle place.").clicked() {
+                    self.move_clip_place(id, place - 1);
+                    ui.close();
+                }
+                if ui.add_enabled(place + 1 < order.len(), egui::Button::new("➡ Mettre après le clip suivant")).on_hover_text("Échange ce clip avec celui qui est juste après.").clicked() {
+                    self.move_clip_place(id, place + 1);
+                    ui.close();
+                }
             }
             let sel = self.selection();
             if !self.sound_separable(&sel).is_empty() {
