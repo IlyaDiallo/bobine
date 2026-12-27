@@ -1905,13 +1905,19 @@ fn silences_cut_on_every_track() {
     for v in &mut peaks[300..500] {
         *v = 1;
     }
+    assert!(crate::features::Settings::default().silence_all_tracks, "checked by default");
+    let mut v = serde_json::to_value(crate::features::Settings::default()).unwrap();
+    v["all_tracks"] = serde_json::json!(false);
+    v.as_object_mut().unwrap().remove("silence_all_tracks");
+    let old: crate::features::Settings = serde_json::from_value(v).unwrap();
+    assert!(old.silence_all_tracks, "checked for people who had settings before, even with « Toutes les pistes » off");
     for all in [true, false] {
         let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Intermediate), open: None };
         let mut app = crate::app::App::with_context(&ctx, opts);
         app.recovery = None;
         let (p, fid, vid, tid, voice, son) = build();
         app.p = p;
-        app.s.all_tracks = all;
+        app.s.silence_all_tracks = all;
         app.waves.insert(voice, std::sync::Arc::new(peaks.clone()));
         app.silence_preview = Some(vid);
         app.cut_silences(vid);

@@ -216,6 +216,9 @@ pub struct Settings {
     /// "Toutes les pistes": cut every track together and select what lines up on other tracks.
     #[serde(default = "yes")]
     pub all_tracks: bool,
+    /// « Couper les blancs »: remove the same moments from the other tracks too.
+    #[serde(default = "yes")]
+    pub silence_all_tracks: bool,
     /// Look for a new version once a day, download it and install it when Bobine closes.
     #[serde(default = "yes")]
     pub auto_update: bool,
@@ -328,6 +331,7 @@ impl Default for Settings {
             bin_sort: BinSort::NewestFirst,
             bin_filter: BinFilter::All,
             all_tracks: true,
+            silence_all_tracks: true,
             auto_update: true,
             last_update_check: 0,
             title_defaults: None,

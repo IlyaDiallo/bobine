@@ -1304,7 +1304,7 @@ impl App {
         let end = self.p.clip(clip_id).map(|c| c.end()).unwrap_or(0.0);
         let track = self.p.clip(clip_id).map(|c| c.track).unwrap_or(MAIN_TRACK);
         self.checkpoint("Couper les blancs");
-        let everywhere = self.s.all_tracks;
+        let everywhere = self.s.silence_all_tracks;
         let removed = if everywhere { self.p.cut_parts_everywhere(clip_id, &parts) } else { self.p.cut_out_parts(clip_id, &parts) };
         self.silence_preview = None;
         self.rev += 1;
