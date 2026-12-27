@@ -44,7 +44,9 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis
 - Sélection multiple (Ctrl + clic), copier / coller (Ctrl+C / Ctrl+V)
 - Import des projets MLT (format de Shotcut)
-- Export MP4 (H.264 / H.265), WebM, suite d'images PNG
+- Export MP4 (H.264 / H.265), WebM, suite d'images PNG, ou le son seul (MP3, WAV)
+- Aperçu « Fluide » : deux fois plus d'images par seconde (jusqu'à 60) si l'ordinateur suit
+- Interface compacte au niveau Expert : moins d'aides, boutons en icônes (réglable dans Outils)
 - Sauvegarde automatique et récupération après un arrêt inattendu
 
 ## Compiler soi-même
