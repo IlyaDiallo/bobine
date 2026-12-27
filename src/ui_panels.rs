@@ -431,20 +431,16 @@ impl App {
         // Where the files are: inside the project's folder or not (once the project is saved).
         let outside_n = items.iter().filter(|m| self.is_outside(m)).count();
         let with_path = items.iter().filter(|m| m.path.is_some()).count();
-        if self.path.is_none() && with_path > 0 && !self.s.compact() {
-            ui.label(RichText::new("📁 Enregistrez le projet pour voir quels fichiers sont dans son dossier.").small().color(WEAK));
-        }
-        // Always shown once the project is saved: how many files are in its folder, how many elsewhere.
-        if self.path.is_some() && with_path > 0 {
+        if self.path.is_some() && (outside_n > 0 || self.loc_filter != 0) && with_path > 0 {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let inside_n = with_path - outside_n;
                 for (k, label, tip) in [
-                    (1u8, if outside_n == 0 { format!("📁 Tous dans le projet ({inside_n})") } else { format!("📁 Dans le projet {inside_n}") }, "Seulement les fichiers rangés dans le dossier du projet (cliquez encore pour tout revoir)"),
+                    (1u8, format!("📁 Dans le projet {inside_n}"), "Seulement les fichiers rangés dans le dossier du projet (cliquez encore pour tout revoir)"),
                     (2, format!("↗ Ailleurs {outside_n}"), "Seulement les fichiers ailleurs sur l'ordinateur : ils manqueront si vous transférez le dossier du projet (cliquez encore pour tout revoir)"),
                 ] {
                     let on = self.loc_filter == k;
-                    if !on && k == 2 && outside_n == 0 {
+                    if !on && (k == 1 && inside_n == 0 || k == 2 && outside_n == 0) {
                         continue;
                     }
                     let mut text = RichText::new(label).small();
@@ -574,10 +570,7 @@ impl App {
                             } else {
                                 ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
                             }
-                            let inside = !missing && !outside && self.path.is_some() && m.path.is_some();
-                            if inside {
-                                ui.label(RichText::new("📁 dans le projet").small().color(GREEN.gamma_multiply(0.8))).on_hover_text(format!("Ce fichier est rangé dans le dossier du projet :\n{}", m.path.clone().unwrap_or_default()));
-                            } else if missing {
+                            if missing {
                                 ui.label(RichText::new("⚠ fichier introuvable").small().color(Color32::from_rgb(240, 90, 90))).on_hover_text(format!("Ce fichier n'est plus à cet endroit :\n{}", m.path.clone().unwrap_or_default()));
                             } else if outside {
                                 ui.label(RichText::new("↗ hors du projet").small().color(ACCENT)).on_hover_text(format!("Ce fichier est ailleurs que dans le dossier du projet :\n{}\nClic droit : « Copier dans le dossier du projet ».", m.path.clone().unwrap_or_default()));
