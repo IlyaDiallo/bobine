@@ -2285,3 +2285,37 @@ fn smooth_preview_shows_every_picture() {
     assert!(smooth >= 47, "50/s: {smooth}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// "Interface compacte": on by itself at the Expert level, a choice in ⚙ Outils wins over the
+/// level, and the window draws in both forms at several sizes without the left panel growing.
+#[test]
+fn compact_interface_follows_level_and_choice() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let mut s = crate::features::Settings::default();
+    s.set_level(crate::features::Level::Beginner);
+    assert!(!s.compact());
+    s.set_level(crate::features::Level::Expert);
+    assert!(s.compact(), "on by itself at the Expert level");
+    s.compact_ui = Some(false);
+    assert!(!s.compact(), "the person's choice wins");
+    s.set_level(crate::features::Level::Beginner);
+    s.compact_ui = Some(true);
+    assert!(s.compact());
+    let ctx = eframe::egui::Context::default();
+    for compact in [false, true] {
+        let opts = crate::LaunchOptions { screenshot: None, demo: true, level: Some(crate::features::Level::Expert), open: None };
+        let mut app = crate::app::App::with_context(&ctx, opts);
+        app.recovery = None;
+        app.s.compact_ui = Some(compact);
+        let mut t = 0.0;
+        for (w, h) in [(1440.0, 880.0), (1100.0, 700.0), (1920.0, 1080.0)] {
+            for _ in 0..6 {
+                t += 0.016;
+                frame_at(&mut app, &ctx, w, h, t);
+            }
+        }
+        let card = app.test_rects.iter().rev().find(|(n, _)| n.starts_with("card")).map(|(_, r)| *r).expect("a file card");
+        assert!(card.width() < 330.0, "left panel kept its size ({} px)", card.width());
+    }
+}

@@ -2566,7 +2566,7 @@ impl App {
     }
 
     fn check_suggestions(&mut self) {
-        if self.suggestion.is_some() || self.s.suggestions_off || self.screenshot.is_some() {
+        if self.suggestion.is_some() || self.s.suggestions_off || self.s.compact() || self.screenshot.is_some() {
             return;
         }
         for (i, sg) in SUGGESTIONS.iter().enumerate() {
@@ -3033,7 +3033,7 @@ impl App {
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(BG1).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| self.top_bar(ui));
-        if self.s.show_guide {
+        if self.s.show_guide && !self.s.compact() {
             egui::Panel::top("guide")
                 .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::symmetric(12, 6)))
                 .show(ui, |ui| self.guide(ui));

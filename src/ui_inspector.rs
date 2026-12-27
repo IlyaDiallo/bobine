@@ -155,14 +155,17 @@ impl App {
             ui.add_space(4.0);
         }
         ui.label(RichText::new(format!("Piste « {} » · {} – {} · durée {}", track_name, fmt_time(c.start), fmt_time(c.end()), fmt_time(c.duration()))).small().color(WEAK));
-        ui.horizontal(|ui| {
-            if ui.button("✂ Couper ici").on_hover_text("Coupe ce clip en deux à la ligne rouge (S)").clicked() {
-                acts.push(Act::Split);
-            }
-            if ui.button(if n_sel > 1 { format!("🗑 Supprimer les {n_sel}") } else { "🗑 Supprimer".to_string() }).clicked() {
-                acts.push(Act::Delete);
-            }
-        });
+        // The compact interface leaves cutting and deleting to the timeline's buttons.
+        if !s.compact() {
+            ui.horizontal(|ui| {
+                if ui.button("✂ Couper ici").on_hover_text("Coupe ce clip en deux à la ligne rouge (S)").clicked() {
+                    acts.push(Act::Split);
+                }
+                if ui.button(if n_sel > 1 { format!("🗑 Supprimer les {n_sel}") } else { "🗑 Supprimer".to_string() }).clicked() {
+                    acts.push(Act::Delete);
+                }
+            });
+        }
         ui.add_space(4.0);
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -630,7 +633,9 @@ impl App {
                         });
                     }
                     if kf {
+                        if !s.compact() {
                         ui.label(RichText::new("Astuce : une image clé au début et une à la fin du clip avec deux tailles différentes = zoom progressif.").small().color(WEAK));
+                        }
                     }
                 });
             }
@@ -697,7 +702,10 @@ impl App {
     fn project_panel(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.label(RichText::new("🔧 Réglages").size(17.0).strong());
-            ui.label(RichText::new("Cliquez sur un clip de la frise pour le régler ici.").color(WEAK));
+            let cui = self.s.compact();
+            if !cui {
+                ui.label(RichText::new("Cliquez sur un clip de la frise pour le régler ici.").color(WEAK));
+            }
             ui.add_space(6.0);
             let mut name = self.p.name.clone();
             let mut format = self.p.format;
@@ -745,6 +753,7 @@ impl App {
                 self.checkpoint("Images par seconde");
                 self.p.fps = fps;
             }
+            if !cui {
             section(ui, "💡 Bon à savoir", |ui| {
                 for tip in [
                     "La ligne rouge est la tête de lecture : c'est là que se font les coupes.",
@@ -755,6 +764,7 @@ impl App {
                     ui.label(format!("• {tip}"));
                 }
             });
+            }
             if self.on(Feature::Markers) {
                 let mut markers = self.p.markers.clone();
                 let mut remove = None;

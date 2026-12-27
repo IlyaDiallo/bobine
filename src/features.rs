@@ -244,6 +244,9 @@ pub struct Settings {
     /// Smoother preview: twice the project's frame rate (up to 60), when the computer keeps up.
     #[serde(default)]
     pub smooth_preview: bool,
+    /// "Interface compacte": fewer general hints, icon buttons. None = on at the Expert level only.
+    #[serde(default)]
+    pub compact_ui: Option<bool>,
     /// Look for a new version once a day, download it and install it when Bobine closes.
     #[serde(default = "yes")]
     pub auto_update: bool,
@@ -364,6 +367,7 @@ impl Default for Settings {
             all_tracks: true,
             silence_all_tracks: true,
             smooth_preview: false,
+            compact_ui: None,
             auto_update: true,
             last_update_check: 0,
             title_defaults: None,
@@ -376,6 +380,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Compact interface: chosen in ⚙ Outils, otherwise on at the Expert level.
+    pub fn compact(&self) -> bool {
+        self.compact_ui.unwrap_or(self.level == Level::Expert)
+    }
+
     pub fn enabled(&self, f: Feature) -> bool {
         if let Some((_, on)) = self.overrides.iter().find(|(x, _)| *x == f) {
             return *on;

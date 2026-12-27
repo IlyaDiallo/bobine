@@ -332,6 +332,15 @@ impl App {
                 self.s.overrides.clear();
                 self.s.save();
             }
+            let mut compact = self.s.compact();
+            if ui
+                .checkbox(&mut compact, "Interface compacte : boutons en icônes, sans aides générales")
+                .on_hover_text("Masque le guide, la ligne d'astuces, les sous-titres des pistes, « Bon à savoir » et les suggestions ; les boutons ne gardent que leur icône (le nom s'affiche au survol). Activée d'office au niveau Expert.")
+                .changed()
+            {
+                self.s.compact_ui = Some(compact);
+                self.s.save();
+            }
             let mut guide = self.s.show_guide;
             if ui.checkbox(&mut guide, "Afficher le guide en 4 étapes").changed() {
                 self.s.show_guide = guide;

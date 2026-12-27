@@ -47,21 +47,26 @@ impl App {
     fn timeline_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // Rarely used buttons shrink to their icon when the window is not wide enough.
-            let compact = self.on(Feature::MultiTrack) && ui.available_width() < 1700.0;
+            let cui = self.s.compact();
+            let compact = cui || (self.on(Feature::MultiTrack) && ui.available_width() < 1700.0);
             let lb = |icon: &str, text: &str| if compact { icon.to_string() } else { format!("{icon} {text}") };
-            ui.label(RichText::new("🎞 Frise de montage").strong().size(15.0));
-            ui.add_space(8.0);
+            // In the compact interface the main buttons show only their icon too.
+            let lc = |icon: &str, text: &str| if cui { icon.to_string() } else { format!("{icon} {text}") };
+            if !cui {
+                ui.label(RichText::new("🎞 Frise de montage").strong().size(15.0));
+                ui.add_space(8.0);
+            }
             let cut_tip = if self.s.all_tracks {
                 "Coupe en deux, à la ligne rouge, tout ce qui se trouve sur toutes les pistes (touche S)."
             } else {
                 "Coupe en deux le clip choisi situé sous la ligne rouge (touche S)."
             };
-            if ui.button("✂ Couper ici").on_hover_text(cut_tip).clicked() {
+            if ui.button(lc("✂", "Couper ici")).on_hover_text(cut_tip).clicked() {
                 self.split_at_playhead();
             }
             let mut all = self.s.all_tracks;
             if ui
-                .toggle_value(&mut all, "🔗 Toutes les pistes")
+                .toggle_value(&mut all, lc("🔗", "Toutes les pistes"))
                 .on_hover_text(
                     "Activé : « Couper ici » coupe toutes les pistes ensemble, et cliquer sur un clip choisit aussi ce qui est au même endroit sur les autres pistes.\n\
                      Ainsi, supprimer enlève le même passage partout et la suite se rapproche sans décaler le son par rapport à l'image.\n\
@@ -79,7 +84,7 @@ impl App {
             let has_sel = self.sel.is_some();
             let n_sel = self.selection().len();
             let tip = "Supprime les clips choisis (touche Suppr ; Ctrl + clic pour en choisir plusieurs). La suite se rapproche seulement si le même passage est enlevé sur toutes les pistes ; sinon un vide est laissé pour garder le son calé sur l'image.";
-            if ui.add_enabled(has_sel, egui::Button::new("🗑 Supprimer")).on_hover_text(tip).on_disabled_hover_text("Cliquez d'abord sur un clip.").clicked() {
+            if ui.add_enabled(has_sel, egui::Button::new(lc("🗑", "Supprimer"))).on_hover_text(tip).on_disabled_hover_text("Cliquez d'abord sur un clip.").clicked() {
                 self.delete_selected(true);
             }
             if self.on(Feature::FreePlacement)
@@ -122,7 +127,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let width = ui.available_width().max(200.0) + 400.0;
-                if ui.button("↔ Tout voir").on_hover_text("Ajuste le zoom pour voir tout le montage.").clicked() {
+                if ui.button(lc("↔", "Tout voir")).on_hover_text("Tout voir : ajuste le zoom pour voir tout le montage.").clicked() {
                     let _ = width;
                     self.fit_all((ui.ctx().content_rect().width() - HEADER - 40.0).max(200.0));
                 }
@@ -818,7 +823,7 @@ impl App {
             let icon = if tr.kind == TrackKind::Audio { "🎵" } else if *ti == MAIN_TRACK { "🎞" } else { "🔤" };
             hp.text(pos2(hr.left() + 8.0, hr.top() + 7.0), Align2::LEFT_TOP, format!("{icon} {}", tr.name), FontId::proportional(13.5), TEXT);
             let sub = if *ti == MAIN_TRACK && self.p.magnetic { "aimantée" } else if tr.kind == TrackKind::Audio { "musique, voix, bruitages" } else { "superposée" };
-            if r.height() > 50.0 || !controls {
+            if !self.s.compact() && (r.height() > 50.0 || !controls) {
                 hp.text(pos2(hr.left() + 8.0, hr.top() + 26.0), Align2::LEFT_TOP, sub, FontId::proportional(11.0), WEAK);
             }
             if controls {

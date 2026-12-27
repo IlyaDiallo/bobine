@@ -93,7 +93,8 @@ impl App {
             });
             ui.add_space(6.0);
             ui.separator();
-            let compact = ui.ctx().content_rect().width() < 1560.0;
+            let cui = self.s.compact();
+            let compact = cui || ui.ctx().content_rect().width() < 1560.0;
             if ui.button(if compact { "📄" } else { "📄 Nouveau" }).on_hover_text("Nouveau projet").clicked() {
                 self.request(Pending::New);
             }
@@ -123,16 +124,16 @@ impl App {
                 .response
                 .on_hover_text("Rouvrir un projet récent");
             }
-            if ui.button("💾 Enregistrer").on_hover_text("Enregistrer le projet (Ctrl+S)").clicked() {
+            if ui.button(if compact { "💾" } else { "💾 Enregistrer" }).on_hover_text("Enregistrer le projet (Ctrl+S)").clicked() {
                 self.save(false);
             }
             ui.separator();
             let undo_tip = self.undo.last().map(|(l, _)| format!("Annuler « {l} » (Ctrl+Z)")).unwrap_or_else(|| "Rien à annuler".into());
-            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("⟲ Annuler")).on_hover_text(&undo_tip).on_disabled_hover_text(&undo_tip).clicked() {
+            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(if compact { "⟲" } else { "⟲ Annuler" })).on_hover_text(&undo_tip).on_disabled_hover_text(&undo_tip).clicked() {
                 self.do_undo();
             }
             let redo_tip = self.redo.last().map(|(l, _)| format!("Rétablir « {l} » (Ctrl+Maj+Z)")).unwrap_or_else(|| "Rien à rétablir".into());
-            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("⟳ Rétablir")).on_hover_text(&redo_tip).on_disabled_hover_text(&redo_tip).clicked() {
+            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(if compact { "⟳" } else { "⟳ Rétablir" })).on_hover_text(&redo_tip).on_disabled_hover_text(&redo_tip).clicked() {
                 self.do_redo();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -152,13 +153,29 @@ impl App {
                     }
                 }
                 ui.add_space(4.0);
-                if ui.selectable_label(self.show_help, "❓ Aide").on_hover_text("Premiers pas et raccourcis clavier").clicked() {
+                if ui.selectable_label(self.show_help, if cui { "❓" } else { "❓ Aide" }).on_hover_text("Premiers pas et raccourcis clavier").clicked() {
                     self.show_help = !self.show_help;
                 }
                 if ui.selectable_label(self.show_tools, "⚙ Outils").on_hover_text("Choisir les outils affichés, outil par outil").clicked() {
                     self.show_tools = !self.show_tools;
                 }
                 ui.add_space(8.0);
+                if cui {
+                    // One small menu instead of the three level buttons.
+                    let cur = self.s.level;
+                    ui.menu_button(RichText::new(format!("{} {} ⏷", cur.icon(), cur.label())).color(GREEN), |ui| {
+                        for l in Level::ALL {
+                            if ui.selectable_label(l == cur, format!("{} {}", l.icon(), l.label())).on_hover_text(l.describe()).clicked() && l != cur {
+                                self.s.set_level(l);
+                                self.s.save();
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Votre niveau : il choisit les outils affichés.");
+                    return;
+                }
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for l in Level::ALL.iter().rev() {
@@ -228,7 +245,9 @@ impl App {
 
     pub fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Astuce : Espace = lecture / pause · S = couper · Suppr = supprimer · Ctrl + clic = choisir plusieurs clips · Ctrl+C / Ctrl+V = copier / coller · Ctrl+Z = annuler").small().color(WEAK));
+            if !self.s.compact() {
+                ui.label(RichText::new("Astuce : Espace = lecture / pause · S = couper · Suppr = supprimer · Ctrl + clic = choisir plusieurs clips · Ctrl+C / Ctrl+V = copier / coller · Ctrl+Z = annuler").small().color(WEAK));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.dirty {
                     ui.label(RichText::new("● Modifications non enregistrées").small().color(ACCENT));
@@ -283,26 +302,43 @@ impl App {
     pub fn bin(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("📁 Mes fichiers").size(18.0).strong());
         ui.add_space(4.0);
-        let w = ui.available_width();
-        if ui
-            .add_sized([w, 42.0], egui::Button::new(RichText::new("📂  Importer des fichiers").size(16.0).strong()).fill(BG3).stroke(Stroke::new(1.5, ACCENT)).corner_radius(8))
-            .on_hover_text("Vidéos, photos ou sons (Ctrl+I).\nVous pouvez aussi les glisser dans la fenêtre.")
-            .clicked()
-        {
-            self.import_dialog();
-        }
+        let cui = self.s.compact();
+        let mut copy = self.s.copy_imports;
+        let where_tip = match &self.path {
+            Some(p) => format!("Les fichiers ajoutés sont copiés dans :\n{}\nLe projet utilise alors les copies : vous pouvez déplacer ou transférer le dossier du projet sans rien perdre.", crate::gather::files_dir(p).display()),
+            None => "Les fichiers ajoutés seront copiés à côté du projet quand vous l'enregistrerez.".to_string(),
+        };
+        // Right to left: the small options menu first, then the button takes exactly what is left
+        // (the panel must never grow by itself).
+        let h = if cui { 34.0 } else { 42.0 };
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if cui {
+                // The copy option lives in a small menu next to the button.
+                ui.menu_button(RichText::new(if copy { "📥" } else { "⏷" }).size(15.0), |ui| {
+                    if ui.checkbox(&mut copy, "📥 Copier les ajouts dans le dossier du projet").on_hover_text(where_tip.clone()).changed() {
+                        self.s.copy_imports = copy;
+                        self.s.save();
+                    }
+                })
+                .response
+                .on_hover_text(if copy { "Options d'import : les ajouts sont copiés dans le dossier du projet" } else { "Options d'import" });
+            }
+            let w = ui.available_width();
+            if ui
+                .add_sized([w, h], egui::Button::new(RichText::new("📂  Importer des fichiers").size(if cui { 15.0 } else { 16.0 }).strong()).fill(BG3).stroke(Stroke::new(1.5, ACCENT)).corner_radius(8))
+                .on_hover_text("Vidéos, photos ou sons (Ctrl+I).\nVous pouvez aussi les glisser dans la fenêtre.")
+                .clicked()
+            {
+                self.import_dialog();
+            }
+        });
         if self.busy.iter().any(|b| b == "import") {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new("Lecture des fichiers en cours…").color(ACCENT));
             });
         }
-        let mut copy = self.s.copy_imports;
-        let where_tip = match &self.path {
-            Some(p) => format!("Les fichiers ajoutés sont copiés dans :\n{}\nLe projet utilise alors les copies : vous pouvez déplacer ou transférer le dossier du projet sans rien perdre.", crate::gather::files_dir(p).display()),
-            None => "Les fichiers ajoutés seront copiés à côté du projet quand vous l'enregistrerez.".to_string(),
-        };
-        if ui.checkbox(&mut copy, RichText::new("📥 Copier les ajouts dans le dossier du projet").small()).on_hover_text(where_tip).changed() {
+        if !cui && ui.checkbox(&mut copy, RichText::new("📥 Copier les ajouts dans le dossier du projet").small()).on_hover_text(where_tip).changed() {
             self.s.copy_imports = copy;
             self.s.save();
         }
@@ -315,17 +351,18 @@ impl App {
         }
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            if self.on(Feature::Titles) && ui.button("🔤 Titre").on_hover_text("Ajoute un texte sur la vidéo, à la ligne rouge.").clicked() {
+            let lb = |icon: &str, text: &str| if cui { icon.to_string() } else { format!("{icon} {text}") };
+            if self.on(Feature::Titles) && ui.button(lb("🔤", "Titre")).on_hover_text("Ajoute un texte sur la vidéo, à la ligne rouge.").clicked() {
                 self.add_title();
             }
-            if ui.button("🎨 Fond de couleur").on_hover_text("Ajoute un fond uni à la fin du montage (pratique sous un titre).").clicked() {
+            if ui.button(lb("🎨", "Fond de couleur")).on_hover_text("Ajoute un fond uni à la fin du montage (pratique sous un titre).").clicked() {
                 self.add_color_or_pattern(MediaKind::Color);
             }
-            if ui.button("🎤 Micro").on_hover_text("Enregistre un son avec le micro de l'ordinateur (voix off, commentaire…) et le place sur la frise.").clicked() {
+            if ui.button(lb("🎤", "Micro")).on_hover_text("Enregistre un son avec le micro de l'ordinateur (voix off, commentaire…) et le place sur la frise.").clicked() {
                 self.show_rec = true;
                 self.rec_error = None;
             }
-            if self.s.level >= Level::Intermediate && ui.button("📺 Mire").on_hover_text("Ajoute des barres de couleur de test.").clicked() {
+            if self.s.level >= Level::Intermediate && ui.button(lb("📺", "Mire")).on_hover_text("Ajoute des barres de couleur de test.").clicked() {
                 self.add_color_or_pattern(MediaKind::TestPattern);
             }
         });
@@ -471,6 +508,7 @@ impl App {
         let viewing = self.mode == PlayerMode::Source && self.src_media == Some(m.id);
         let listening = self.listen.as_ref().filter(|l| l.0 == m.id).map(|l| l.1.clock().unwrap_or(0.0));
         let mut over_button = false;
+        let cui = self.s.compact();
         // The card itself senses dragging *below* its buttons, so every click on a button lands on it.
         let resp = ui
             .scope_builder(egui::UiBuilder::new().id_salt(("media", m.id)).sense(Sense::click_and_drag()), |ui| {
@@ -507,6 +545,19 @@ impl App {
                             };
                             if let Some(pos) = listening {
                                 ui.label(RichText::new(format!("🔊 {} / {}", fmt_time(pos), fmt_time(m.duration))).small().color(ACCENT));
+                            } else if cui {
+                                // Compact: the "add" button and the use count sit on the type line.
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{} {}", m.kind.icon(), dur)).small().color(WEAK)).on_hover_text(m.kind.label());
+                                    let b = ui.small_button("➕");
+                                    over_button |= b.hovered();
+                                    if b.on_hover_text("Ajouter à la frise (à la fin du montage). Clic droit sur la carte : autres actions.").clicked() {
+                                        add = true;
+                                    }
+                                    if used > 0 {
+                                        ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
+                                    }
+                                });
                             } else {
                                 ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
                             }
@@ -517,7 +568,8 @@ impl App {
                             }
                         });
                     });
-                    // Buttons on their own row, across the whole card.
+                    // Buttons on their own row, across the whole card (not in the compact interface).
+                    if !cui {
                     ui.horizontal_wrapped(|ui| {
                         if m.kind != MediaKind::Audio {
                             let b = ui.small_button(if viewing { "👁 À l'écran" } else { "▶ Voir" });
@@ -544,6 +596,7 @@ impl App {
                             ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
                         }
                     });
+                    }
                 });
             })
             .response;
@@ -565,9 +618,18 @@ impl App {
         } else if resp.contains_pointer() && !over_button && !ui.ctx().is_being_dragged(resp.id) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
+        let can_listen = m.kind == MediaKind::Audio && m.has_audio && m.path.is_some();
         resp.context_menu(|ui| {
             if ui.button("➕ Ajouter à la frise").clicked() {
                 add = true;
+                ui.close();
+            }
+            if m.kind != MediaKind::Audio && ui.button("▶ Voir dans l'aperçu").clicked() {
+                view = true;
+                ui.close();
+            }
+            if can_listen && ui.button(if listening.is_some() { "⏹ Arrêter l'écoute" } else { "🔊 Écouter" }).clicked() {
+                listen = true;
                 ui.close();
             }
             if source_on && ui.button("🎯 Choisir un extrait").clicked() {
@@ -820,7 +882,7 @@ impl App {
             let txt = if tc { format!("{} / {}", fmt_timecode(now, self.p.fps), fmt_timecode(total, self.p.fps)) } else { format!("{} / {}", fmt_time(now), fmt_time(total)) };
             ui.label(RichText::new(txt).monospace().size(14.0).color(TEXT));
             let used = ui.cursor().left() - left;
-            let group = if tc { 450.0 } else { 350.0 };
+            let group = if tc { 450.0 } else { 350.0 } + if self.s.compact() { 70.0 } else { 0.0 };
             ui.add_space(((full - group) * 0.5 - used).max(8.0));
             let big = |t: &str| egui::Button::new(RichText::new(t.to_string()).size(18.0)).min_size(vec2(40.0, 34.0));
             if ui.add(big("⏮")).on_hover_text("Aller au début (Début)").clicked() {
@@ -860,26 +922,36 @@ impl App {
             if ui.add(egui::Button::new(RichText::new("⛶").size(18.0)).min_size(vec2(40.0, 34.0))).on_hover_text("Plein écran (touche F) ; Échap pour revenir").clicked() {
                 self.set_fullscreen(true);
             }
-            let room = ui.available_width();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if room > 60.0 {
-                    let mut smooth = self.s.smooth_preview;
-                    let fps = if smooth { self.preview_fps() } else { (self.p.fps * 2.0).min(60.0).max(self.p.fps) };
-                    let tip = format!(
-                        "Aperçu fluide : {fps} images par seconde au lieu de {}, si l'ordinateur suit.\nUtile pour les vidéos filmées en 50 ou 60 images/s. Ne change pas la vidéo exportée.",
-                        self.p.fps
-                    );
-                    if ui.toggle_value(&mut smooth, RichText::new("🎞 Fluide").size(13.0)).on_hover_text(tip).changed() {
+            let cui = self.s.compact();
+            let mut smooth = self.s.smooth_preview;
+            let fps = if smooth { self.preview_fps() } else { (self.p.fps * 2.0).min(60.0).max(self.p.fps) };
+            let smooth_tip = format!(
+                "Aperçu fluide : {fps} images par seconde au lieu de {}, si l'ordinateur suit.\nUtile pour les vidéos filmées en 50 ou 60 images/s. Ne change pas la vidéo exportée.",
+                self.p.fps
+            );
+            let guides_tip = "Repères : une grille des tiers et la zone de sécurité.";
+            if cui {
+                // Compact: small icon toggles right after the other buttons.
+                if ui.toggle_value(&mut smooth, RichText::new("🎞").size(15.0)).on_hover_text(&smooth_tip).changed() {
+                    self.set_smooth_preview(smooth);
+                }
+                if self.on(Feature::Scopes) {
+                    ui.toggle_value(&mut self.safe_guides, RichText::new("⊞").size(15.0)).on_hover_text(guides_tip);
+                }
+            } else {
+                let room = ui.available_width();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if room > 60.0 && ui.toggle_value(&mut smooth, RichText::new("🎞 Fluide").size(13.0)).on_hover_text(&smooth_tip).changed() {
                         self.set_smooth_preview(smooth);
                     }
-                }
-                if self.on(Feature::Scopes) && room > 110.0 {
-                    ui.toggle_value(&mut self.safe_guides, "⊞ Repères").on_hover_text("Affiche une grille des tiers et la zone de sécurité.");
-                }
-                if room > 220.0 || (!self.on(Feature::Scopes) && room > 100.0) {
-                    ui.label(RichText::new(self.p.format.label()).small().color(WEAK)).on_hover_text("Forme de la vidéo (modifiable à droite quand aucun clip n'est choisi)");
-                }
-            });
+                    if self.on(Feature::Scopes) && room > 110.0 {
+                        ui.toggle_value(&mut self.safe_guides, "⊞ Repères").on_hover_text(guides_tip);
+                    }
+                    if room > 220.0 || (!self.on(Feature::Scopes) && room > 100.0) {
+                        ui.label(RichText::new(self.p.format.label()).small().color(WEAK)).on_hover_text("Forme de la vidéo (modifiable à droite quand aucun clip n'est choisi)");
+                    }
+                });
+            }
         });
         if self.mode == PlayerMode::Source && !self.on(Feature::SourceTrim) {
             ui.horizontal(|ui| {
