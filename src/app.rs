@@ -34,6 +34,8 @@ pub enum Bg {
     Wave(u64, Option<Vec<u8>>),
     ThumbPicked(Option<PathBuf>, bool),
     ThumbSaveTo(Option<PathBuf>),
+    /// Files copied into the project's folder: (old path, new path), and the failures.
+    Gathered(Vec<(String, String)>, Vec<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,6 +179,13 @@ pub struct App {
     /// « Couper les blancs »: settings, and the clip whose quiet parts are shown in red.
     pub silence: crate::silence::SilenceSettings,
     pub silence_preview: Option<u64>,
+    /// Copying files into the project's folder: files done, out of how many.
+    pub gather_job: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
+    pub gather_after_save: bool,
+    /// « Mes fichiers »: all (0), only inside the project's folder (1), only outside (2).
+    pub loc_filter: u8,
+    /// Inside / outside answers, by project and file (asking the disk every frame is slow).
+    pub outside_cache: std::cell::RefCell<HashMap<(PathBuf, String), bool>>,
     /// Scroll the clip settings to this section on the next frame (« blancs », « sous-titres »).
     pub section_focus: Option<&'static str>,
     /// « Sous-titres automatiques »: the clip being listened to, and how far it is.
@@ -321,6 +330,10 @@ impl App {
             zoom_pick: false,
             silence: Default::default(),
             silence_preview: None,
+            gather_job: None,
+            gather_after_save: false,
+            loc_filter: 0,
+            outside_cache: Default::default(),
             section_focus: None,
             transcribe: None,
             transcribe_lang: 0,
@@ -546,7 +559,22 @@ impl App {
                     for (text, warn) in notes {
                         self.toast(text, if warn { ToastKind::Warn } else { ToastKind::Success });
                     }
+                    let before: HashSet<u64> = self.p.media.iter().map(|m| m.id).collect();
                     self.finish_import(results);
+                    let added: Vec<u64> = self.p.media.iter().filter(|m| !before.contains(&m.id) && m.path.is_some()).map(|m| m.id).collect();
+                    if self.s.copy_imports && !added.is_empty() {
+                        if self.path.is_some() {
+                            self.gather_files(Some(added));
+                        } else if !self.gather_after_save {
+                            self.gather_after_save = true;
+                            self.toast("📥 Les fichiers seront copiés dans le dossier du projet quand vous l'enregistrerez.", ToastKind::Info);
+                        }
+                    }
+                }
+                Bg::Gathered(moved, errors) => {
+                    self.gather_job = None;
+                    self.busy.retain(|b| b != "gather");
+                    self.apply_gathered(moved, errors);
                 }
                 Bg::ThumbPicked(file, background) => {
                     self.busy.retain(|b| b != "dialog");
@@ -1413,6 +1441,86 @@ impl App {
         placed
     }
 
+    /// The folder of the project, once it has been saved.
+    pub fn project_dir(&self) -> Option<PathBuf> {
+        self.path.as_ref().and_then(|p| p.parent()).map(|d| d.to_path_buf())
+    }
+
+    /// A file of the project that is outside its folder (only once the project is saved).
+    pub fn is_outside(&self, m: &Media) -> bool {
+        match (&m.path, &self.path) {
+            (Some(f), Some(project)) => *self.outside_cache.borrow_mut().entry((project.clone(), f.clone())).or_insert_with(|| !crate::gather::is_inside(f, project)),
+            _ => false,
+        }
+    }
+
+    /// Copy files of the project into its folder (the given ones, or all those outside), in
+    /// the background; the project then uses the copies.
+    pub fn gather_files(&mut self, ids: Option<Vec<u64>>) {
+        let Some(project) = self.path.clone() else {
+            self.gather_after_save = true;
+            self.toast("Enregistrez d'abord le projet : ses fichiers seront copiés à côté de lui.", ToastKind::Info);
+            self.request_save_as();
+            return;
+        };
+        if self.gather_job.is_some() {
+            return;
+        }
+        let mut files: Vec<String> = self
+            .p
+            .media
+            .iter()
+            .filter(|m| ids.as_ref().is_none_or(|v| v.contains(&m.id)) && self.is_outside(m))
+            .filter_map(|m| m.path.clone())
+            .filter(|f| std::path::Path::new(f).is_file())
+            .collect();
+        files.sort();
+        files.dedup();
+        if files.is_empty() {
+            if ids.is_none() {
+                self.toast("✔ Tous les fichiers sont déjà dans le dossier du projet.", ToastKind::Success);
+            }
+            return;
+        }
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.gather_job = Some((done.clone(), files.len()));
+        self.busy.push("gather".into());
+        let dest = crate::gather::files_dir(&project);
+        self.background(move || {
+            let (moved, errors) = crate::gather::copy_files(files, dest, done);
+            Bg::Gathered(moved, errors)
+        });
+    }
+
+    fn apply_gathered(&mut self, moved: Vec<(String, String)>, errors: Vec<String>) {
+        if !moved.is_empty() {
+            self.checkpoint("Copier les fichiers dans le projet");
+            for m in &mut self.p.media {
+                if let Some(new) = m.path.as_ref().and_then(|p| moved.iter().find(|(old, _)| old == p)).map(|(_, n)| n.clone()) {
+                    m.path = Some(new);
+                }
+            }
+            self.rev += 1;
+            self.dirty = true;
+            if self.path.is_some() {
+                self.save(false);
+            }
+            let dir = self.path.as_ref().map(|p| crate::gather::files_dir(p)).and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            let n = moved.len();
+            self.toast(format!("📥 {n} fichier{} copié{} dans « {dir} ». Les originaux n'ont pas bougé.", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }), ToastKind::Success);
+        }
+        if !errors.is_empty() {
+            self.toast(format!("⚠ Copie impossible : {}", errors.join(" · ")), ToastKind::Warn);
+        }
+    }
+
+    /// Ask where to save the project (used before copying its files next to it).
+    fn request_save_as(&mut self) {
+        if !cfg!(test) && self.screenshot.is_none() && !self.save(true) {
+            self.gather_after_save = false;
+        }
+    }
+
     /// Change the place of a clip on the magnetic track (0 = first).
     pub fn move_clip_place(&mut self, id: u64, k: usize) {
         self.checkpoint("Changer l'ordre des clips");
@@ -1925,8 +2033,13 @@ impl App {
             return;
         }
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
-            Ok(p) => {
+            Ok(mut p) => {
+                let found = crate::gather::relink(&mut p, &path);
                 self.reset_project(p);
+                if found > 0 {
+                    self.dirty = true;
+                    self.toast(format!("📁 {found} fichier{} retrouvé{} dans le dossier du projet (il a été déplacé).", if found > 1 { "s" } else { "" }, if found > 1 { "s" } else { "" }), ToastKind::Info);
+                }
                 let missing: Vec<String> = self
                     .p
                     .media
@@ -1975,6 +2088,7 @@ impl App {
     }
 
     pub fn save(&mut self, save_as: bool) -> bool {
+        let first = self.path.is_none();
         let path = if save_as || self.path.is_none() {
             let name = format!("{}.bobine", if self.p.name.trim().is_empty() { "projet" } else { self.p.name.trim() });
             rfd::FileDialog::new().set_title("Enregistrer le projet").set_file_name(name).add_filter("Projet Bobine", &["bobine"]).save_file()
@@ -1996,6 +2110,9 @@ impl App {
                 self.remember_recent(&path);
                 self.path = Some(path);
                 self.toast("💾 Projet enregistré.", ToastKind::Success);
+                if std::mem::take(&mut self.gather_after_save) || self.s.copy_imports && (save_as || first) {
+                    self.gather_files(None);
+                }
                 true
             }
             Err(e) => {

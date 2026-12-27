@@ -37,6 +37,8 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
   même (reconnaissance de la parole Whisper, environ 190 Mo téléchargés la première fois)
 - Filtre tremblement de l'image
 - Import des sous-titres .srt (par exemple exportés depuis CapCut ou YouTube)
+- Fichiers rangés avec le projet : copie dans « <projet> - fichiers », repérage et filtre des fichiers
+  situés ailleurs, fichiers retrouvés quand le dossier du projet a été déplacé
 - Import direct des fichiers zip (par exemple des photos téléchargées) : pas besoin de les extraire
 - Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis

@@ -228,6 +228,9 @@ pub struct Settings {
     /// Reopen the last project when Bobine starts.
     #[serde(default)]
     pub reopen_last: bool,
+    /// Copy the files added into the project's folder.
+    #[serde(default)]
+    pub copy_imports: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -329,6 +332,7 @@ impl Default for Settings {
             last_update_check: 0,
             title_defaults: None,
             reopen_last: false,
+            copy_imports: false,
         }
     }
 }

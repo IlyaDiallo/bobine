@@ -1806,3 +1806,72 @@ fn srt_files_become_subtitles() {
     assert_eq!(app.p.clips.iter().filter(|c| c.track == track).count(), 3, "replaced, not doubled");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Files kept with the project: those outside its folder are told apart, copied into
+/// « <projet> - fichiers » on request (the project then uses the copies), and found again
+/// when the project folder has been moved elsewhere.
+#[test]
+fn project_files_are_gathered_and_found_again() {
+    let _turn = settings_lock();
+    use eframe::egui;
+    let root = std::env::temp_dir().join(format!("bobine-gather-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (proj, other) = (root.join("Vacances"), root.join("Téléchargements"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let png = |path: &std::path::Path, c: u8| image::RgbaImage::from_pixel(8, 8, image::Rgba([c, 0, 0, 255])).save(path).unwrap();
+    png(&other.join("plage.png"), 200);
+    png(&proj.join("dedans.png"), 100);
+    // Another « plage.png », different, already in the files folder: the copy must not replace it.
+    let files = proj.join("Été - fichiers");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("plage.png"), b"autre chose").unwrap();
+
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut p = Project::new(Format::Landscape);
+    let img = |p: &mut Project, path: &std::path::Path| p.add_media(Media { id: 0, name: "x".into(), path: Some(path.to_string_lossy().into_owned()), kind: MediaKind::Image, duration: 3600.0, duration_known: true, width: 8, height: 8, has_audio: false, color: [0; 4] });
+    let out = img(&mut p, &other.join("plage.png"));
+    let inside = img(&mut p, &proj.join("dedans.png"));
+    let c = p.make_clip(out, MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    app.p = p;
+    let project = proj.join("Été.bobine");
+    app.path = Some(project.clone());
+    std::fs::write(&project, serde_json::to_string(&app.p).unwrap()).unwrap();
+    let m = |app: &crate::app::App, id| app.p.media(id).unwrap().clone();
+    assert!(app.is_outside(&m(&app, out)) && !app.is_outside(&m(&app, inside)));
+
+    app.gather_files(None);
+    let mut t = 0.0;
+    for _ in 0..200 {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        let mut o = ctx.run_ui(input, |ui| app.draw(ui));
+        o.textures_delta.clear();
+        if app.gather_job.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let new = m(&app, out).path.unwrap();
+    assert_eq!(std::path::Path::new(&new), files.join("plage (2).png"), "copied next to the project, without replacing the other one");
+    assert!(other.join("plage.png").exists(), "the original stays");
+    assert!(!app.is_outside(&m(&app, out)));
+    assert_eq!(m(&app, inside).path.unwrap(), proj.join("dedans.png").to_string_lossy(), "files already inside are left alone");
+    assert!(!app.dirty, "project saved with the new places");
+
+    // The project folder moves (USB key, another computer): its files are found again.
+    let moved = root.join("Clé USB");
+    std::fs::rename(&proj, &moved).unwrap();
+    std::fs::remove_dir_all(&other).unwrap();
+    app.open_path(moved.join("Été.bobine"));
+    assert_eq!(std::path::Path::new(&m(&app, out).path.unwrap()), moved.join("Été - fichiers").join("plage (2).png"));
+    assert_eq!(std::path::Path::new(&m(&app, inside).path.unwrap()), moved.join("dedans.png"));
+    let _ = std::fs::remove_dir_all(&root);
+}

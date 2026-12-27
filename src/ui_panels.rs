@@ -297,6 +297,22 @@ impl App {
                 ui.label(RichText::new("Lecture des fichiers en cours…").color(ACCENT));
             });
         }
+        let mut copy = self.s.copy_imports;
+        let where_tip = match &self.path {
+            Some(p) => format!("Les fichiers ajoutés sont copiés dans :\n{}\nLe projet utilise alors les copies : vous pouvez déplacer ou transférer le dossier du projet sans rien perdre.", crate::gather::files_dir(p).display()),
+            None => "Les fichiers ajoutés seront copiés à côté du projet quand vous l'enregistrerez.".to_string(),
+        };
+        if ui.checkbox(&mut copy, RichText::new("📥 Copier les ajouts dans le dossier du projet").small()).on_hover_text(where_tip).changed() {
+            self.s.copy_imports = copy;
+            self.s.save();
+        }
+        if let Some((done, total)) = &self.gather_job {
+            let k = done.load(std::sync::atomic::Ordering::Relaxed);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(format!("Copie dans le dossier du projet… {k} / {total}")).color(ACCENT));
+            });
+        }
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             if self.on(Feature::Titles) && ui.button("🔤 Titre").on_hover_text("Ajoute un texte sur la vidéo, à la ligne rouge.").clicked() {
@@ -366,13 +382,53 @@ impl App {
                 self.s.save();
             }
         });
+        // Where the files are: inside the project's folder or not (once the project is saved).
+        let outside_n = items.iter().filter(|m| self.is_outside(m)).count();
+        let with_path = items.iter().filter(|m| m.path.is_some()).count();
+        if self.path.is_some() && (outside_n > 0 || self.loc_filter != 0) && with_path > 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let inside_n = with_path - outside_n;
+                for (k, label, tip) in [
+                    (1u8, format!("📁 Dans le projet {inside_n}"), "Seulement les fichiers rangés dans le dossier du projet (cliquez encore pour tout revoir)"),
+                    (2, format!("↗ Ailleurs {outside_n}"), "Seulement les fichiers ailleurs sur l'ordinateur : ils manqueront si vous transférez le dossier du projet (cliquez encore pour tout revoir)"),
+                ] {
+                    let on = self.loc_filter == k;
+                    if !on && (k == 1 && inside_n == 0 || k == 2 && outside_n == 0) {
+                        continue;
+                    }
+                    let mut text = RichText::new(label).small();
+                    if on {
+                        text = text.color(Color32::WHITE);
+                    } else if k == 2 {
+                        text = text.color(ACCENT);
+                    }
+                    if ui.add(egui::Button::new(text).selected(on).corner_radius(10)).on_hover_text(tip).clicked() {
+                        self.loc_filter = if on { 0 } else { k };
+                    }
+                }
+                if outside_n > 0 && self.gather_job.is_none() && ui.add(egui::Button::new(RichText::new(format!("📥 Copier ({outside_n})")).small()).corner_radius(10)).on_hover_text("Copie dans le dossier du projet les fichiers qui sont ailleurs ; le projet utilisera les copies. Les originaux ne bougent pas.").clicked() {
+                    self.gather_files(None);
+                }
+            });
+        }
         let filter = self.s.bin_filter;
-        let items: Vec<Media> = items.into_iter().filter(|m| filter.keeps(m.kind)).collect();
+        let loc = if self.path.is_some() { self.loc_filter } else { 0 };
+        let items: Vec<Media> = items
+            .into_iter()
+            .filter(|m| filter.keeps(m.kind))
+            .filter(|m| match loc {
+                1 => m.path.is_some() && !self.is_outside(m),
+                2 => self.is_outside(m),
+                _ => true,
+            })
+            .collect();
         if items.is_empty() {
             ui.add_space(12.0);
             ui.label(RichText::new("Aucun fichier de ce type.").color(WEAK));
             if ui.button("Tout montrer").clicked() {
                 self.s.bin_filter = crate::features::BinFilter::All;
+                self.loc_filter = 0;
                 self.s.save();
             }
             return;
@@ -401,6 +457,9 @@ impl App {
 
     fn media_card(&mut self, ui: &mut egui::Ui, m: &Media) {
         let thumb = self.thumb(&ui.ctx().clone(), m.id);
+        let outside = self.is_outside(m);
+        let missing = m.path.as_ref().is_some_and(|p| !std::path::Path::new(p).exists());
+        let mut gather = false;
         let used = self.p.clips.iter().filter(|c| c.media == m.id).count();
         let source_on = self.on(Feature::SourceTrim);
         let mut add = false;
@@ -450,6 +509,11 @@ impl App {
                                 ui.label(RichText::new(format!("🔊 {} / {}", fmt_time(pos), fmt_time(m.duration))).small().color(ACCENT));
                             } else {
                                 ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
+                            }
+                            if missing {
+                                ui.label(RichText::new("⚠ fichier introuvable").small().color(Color32::from_rgb(240, 90, 90))).on_hover_text(format!("Ce fichier n'est plus à cet endroit :\n{}", m.path.clone().unwrap_or_default()));
+                            } else if outside {
+                                ui.label(RichText::new("↗ hors du projet").small().color(ACCENT)).on_hover_text(format!("Ce fichier est ailleurs que dans le dossier du projet :\n{}\nClic droit : « Copier dans le dossier du projet ».", m.path.clone().unwrap_or_default()));
                             }
                         });
                     });
@@ -510,12 +574,19 @@ impl App {
                 src = true;
                 ui.close();
             }
+            if outside && !missing && ui.button("📥 Copier dans le dossier du projet").on_hover_text("Le projet utilisera la copie ; l'original ne bouge pas.").clicked() {
+                gather = true;
+                ui.close();
+            }
             if ui.button("🗑 Retirer du projet").on_hover_text("Le fichier reste sur votre ordinateur.").clicked() {
                 remove = true;
                 ui.close();
             }
         });
         ui.add_space(4.0);
+        if gather {
+            self.gather_files(Some(vec![m.id]));
+        }
         if listen {
             self.toggle_listen(m.id);
         }

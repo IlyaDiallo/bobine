@@ -8,6 +8,7 @@ mod emoji;
 mod export;
 mod icon;
 mod features;
+mod gather;
 mod ffmpeg_install;
 mod mlt;
 mod media;
