@@ -2,7 +2,6 @@
 //! output (ALSA, which PipeWire and PulseAudio also serve). The playback position is reported
 //! back so the picture follows the sound.
 
-use crate::export;
 use crate::media;
 use crate::model::*;
 use std::io::Read;
@@ -19,6 +18,10 @@ pub struct Playback {
     finished: Arc<AtomicBool>,
     has_clock: bool,
     started: Instant,
+    /// Project time where this sound stops and must be started again (more clips follow).
+    pub until: f64,
+    /// Keeps the filter graph's temporary file while FFmpeg runs.
+    graph: Option<crate::mix::Graph>,
 }
 
 impl Playback {
@@ -49,20 +52,20 @@ impl Drop for Playback {
     }
 }
 
-/// Play the project's mix from `start` (seconds) to `end`.
+/// Play the project's mix from `start` (seconds) to `end`. With many clips, only the first ones
+/// are played: the playback's `until` tells when to start it again.
 pub fn play_project(p: &Project, start: f64, end: f64) -> Option<Playback> {
-    let (inputs, mut filters, labels) = export::audio_graph(p, start, end, 0);
-    if inputs.is_empty() {
+    let (parts, until) = crate::mix::window(crate::mix::parts(p, start, end), start, end);
+    if parts.is_empty() {
         return None;
     }
-    filters.push(export::mix_filter(&labels));
-    let mut args: Vec<String> = Vec::new();
-    for i in inputs {
-        args.extend(["-i".into(), i]);
-    }
-    args.extend(["-filter_complex".into(), filters.join(";"), "-map".into(), "[aout]".into()]);
-    args.extend(["-t".into(), format!("{:.3}", (end - start).max(0.05))]);
-    start_ffmpeg(args)
+    let g = crate::mix::graph(&parts, 0);
+    let mut args = g.args.clone();
+    args.extend(["-t".into(), format!("{:.3}", (until - start).max(0.05))]);
+    let mut pb = start_ffmpeg(args)?;
+    pb.until = until;
+    pb.graph = Some(g);
+    Some(pb)
 }
 
 /// Play one file from `from` to `to` (seconds inside the file).
@@ -90,7 +93,7 @@ fn start_ffmpeg(args: Vec<String>) -> Option<Playback> {
             run_alsa(alsa, child, &s, &p);
             f.store(true, Ordering::Relaxed);
         });
-        return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now() });
+        return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now(), until: f64::INFINITY, graph: None });
     }
     // Windows: its built-in sound output (always there), with a precise clock like ALSA.
     #[cfg(windows)]
@@ -101,7 +104,7 @@ fn start_ffmpeg(args: Vec<String>) -> Option<Playback> {
             winmm::run(child, &s, &p);
             f.store(true, Ordering::Relaxed);
         });
-        return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now() });
+        return Some(Playback { stop, pos, finished, has_clock: true, started: Instant::now(), until: f64::INFINITY, graph: None });
     }
     // Other systems: hand the sound to ffplay if it is there. No precise clock then.
     #[allow(unreachable_code)]
@@ -134,7 +137,7 @@ fn start_ffmpeg(args: Vec<String>) -> Option<Playback> {
         let _ = play.wait();
         f.store(true, Ordering::Relaxed);
     });
-    Some(Playback { stop, pos, finished, has_clock: false, started: Instant::now() })
+    Some(Playback { stop, pos, finished, has_clock: false, started: Instant::now(), until: f64::INFINITY, graph: None })
 }
 
 // ---------- Windows sound output (WinMM, part of every Windows) ----------

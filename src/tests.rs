@@ -15,25 +15,22 @@ fn project_sound_mix() {
     let p: Project = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let with_video = std::env::var("BOBINE_WITH_VIDEO").is_ok();
     let first = if with_video { 1 } else { 0 };
-    let (inputs, mut filters, labels) = crate::export::audio_graph(&p, 0.0, p.duration(), first);
-    filters.push(crate::export::mix_filter(&labels));
+    let parts = crate::mix::parts(&p, 0.0, p.duration());
+    let g = crate::mix::graph(&parts, first);
     let tools = crate::media::tools().unwrap();
     let mut cmd = std::process::Command::new(&tools.ffmpeg);
     cmd.args(["-y", "-v", "warning"]);
     if with_video {
         cmd.args(["-f", "lavfi", "-i", "color=size=160x90:rate=25"]);
     }
-    for i in &inputs {
-        cmd.args(["-i", i]);
-    }
-    cmd.args(["-filter_complex", &filters.join(";")]);
+    cmd.args(&g.args);
     if with_video {
         cmd.args(["-map", "0:v", "-c:v", "libx264"]);
     }
-    cmd.args(["-map", "[aout]", "-t", &format!("{:.3}", p.duration())]).arg(&out);
-    println!("{} inputs, duration {:.2}", inputs.len(), p.duration());
-    for f in filters.iter().take(4) {
-        println!("FILTER {f}");
+    cmd.args(["-t", &format!("{:.3}", p.duration())]).arg(&out);
+    println!("{} inputs, duration {:.2}", parts.len(), p.duration());
+    for f in parts.iter().take(4) {
+        println!("FILTER {}", f.chain);
     }
     let o = cmd.output().unwrap();
     println!("STATUS {} {}", o.status, String::from_utf8_lossy(&o.stderr));
@@ -1272,14 +1269,10 @@ fn voice_pitch_changes_without_speed() {
         z as f64 / 2.0 / (body.len() as f64 / 48000.0)
     };
     let render = |p: &Project| -> (Vec<f32>, Vec<f32>) {
-        let (inputs, mut filters, labels) = crate::export::audio_graph(p, 0.0, 2.0, 0);
-        filters.push(crate::export::mix_filter(&labels));
+        let g = crate::mix::graph(&crate::mix::parts(p, 0.0, 2.0), 0);
         let mut cmd = std::process::Command::new(&tools.ffmpeg);
         cmd.args(["-v", "error"]);
-        for i in inputs {
-            cmd.args(["-i", &i]);
-        }
-        let out = cmd.args(["-filter_complex", &filters.join(";"), "-map", "[aout]", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"]).output().unwrap();
+        let out = cmd.args(&g.args).args(["-f", "f32le", "-ac", "2", "-ar", "48000", "-"]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let mid: Vec<f32> = v.chunks_exact(2).map(|s| s[0] + s[1]).collect();
@@ -1390,7 +1383,7 @@ fn separate_sound_puts_it_on_a_sound_track() {
     assert_eq!((s.start, s.src_in, s.src_out, s.volume), (before.start, 2.0, 7.0, 0.8), "same place, same part, same settings");
     assert!(app.p.clip(v).unwrap().muted, "the video's own sound is off");
     // Heard once: the mix has the sound clip only.
-    let (inputs, _, _) = crate::export::audio_graph(&app.p, 0.0, 20.0, 0);
+    let inputs = crate::mix::parts(&app.p, 0.0, 20.0);
     assert_eq!(inputs.len(), 2, "first film clip + the separated sound (not the muted video)");
     // A second separation reuses the same sound entry.
     app.separate_sound(&[first]);
@@ -2101,4 +2094,77 @@ fn window_and_panels_are_remembered() {
     app.s.window = None;
     app.s.panels = None;
     app.s.save();
+}
+
+/// Many clips (as after cutting the blanks of a long video): the FFmpeg command stays short
+/// (Windows refuses more than 32 767 characters) and every piece is heard at its place (needs FFmpeg).
+#[test]
+#[ignore]
+fn many_clips_export_short_command() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-many-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A long film whose loudness tells the second: 0.1 + 0.01 × second.
+    let src = dir.join("long nom de fichier pour remplir la ligne de commande.mp4");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=size=64x36:rate=10", "-f", "lavfi", "-i"])
+        .arg("aevalsrc=(0.1+0.01*floor(t))*sin(2*PI*440*t):s=48000:d=60")
+        .args(["-t", "60", "-c:a", "aac", "-b:a", "192k", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(crate::media::probe(&src).unwrap());
+    let n = 300;
+    for k in 0..n {
+        let mut c = p.make_clip(id, MAIN_TRACK, k as f64 * 0.2).unwrap();
+        c.src_in = (k % 55) as f64 + 0.4;
+        c.src_out = c.src_in + 0.2;
+        p.clips.push(c);
+    }
+    let amp = |k: usize| 0.1 + 0.01 * (k % 55) as f64;
+    // The old way would have needed one input per clip: far over the limit.
+    let parts = crate::mix::parts(&p, 0.0, p.duration());
+    assert_eq!(parts.len(), n);
+    let mut temps = Vec::new();
+    let mixed = crate::mix::premix(parts, &mut temps, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!(mixed.len() <= crate::mix::GROUP && temps.len() == 8, "{} groups", temps.len());
+    let g = crate::mix::graph(&mixed, 1);
+    let len: usize = g.args.iter().map(|a| a.len() + 3).sum();
+    assert!(len < 4000, "command of {len} characters");
+    drop(temps);
+    // Live playback: a first stretch of at most about 40 clips, then the next.
+    let (heard, until) = crate::mix::window(crate::mix::parts(&p, 0.0, p.duration()), 0.0, p.duration());
+    assert!(heard.len() <= crate::mix::GROUP && (until - 8.0).abs() < 0.01, "{} clips until {until}", heard.len());
+    // The real export, then its sound decoded.
+    let out = dir.join("export.mp4");
+    let end = p.duration();
+    let s = ExportSettings { path: out.to_string_lossy().into_owned(), width: 64, height: 36, fps: 10.0, codec: Codec::H264, crf: 30, audio_kbps: 192, start: 0.0, end };
+    let job = export::start(p, MediaStore::new(TextRenderer::new()), s, eframe::egui::Context::default());
+    while job.status() == export::JobStatus::Running {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let export::JobStatus::Failed(e) = job.status() {
+        panic!("{e}");
+    }
+    let o = std::process::Command::new(&tools.ffmpeg).args(["-v", "error", "-i"]).arg(&out).args(["-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap();
+    let v: Vec<f32> = o.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    assert!((v.len() as f64 / 48000.0 - end).abs() < 0.2, "{} s of sound", v.len() as f64 / 48000.0);
+    let mut bad = 0;
+    for k in 0..n {
+        // The middle of each 0.2 s piece.
+        let a = ((k as f64 * 0.2 + 0.05) * 48000.0) as usize;
+        let b = ((k as f64 * 0.2 + 0.15) * 48000.0) as usize;
+        let rms = (v[a..b].iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / (b - a) as f64).sqrt();
+        let want = amp(k) / 2f64.sqrt();
+        if (rms / want - 1.0).abs() > 0.12 {
+            eprintln!("piece {k}: rms {rms:.4}, expected {want:.4}");
+            bad += 1;
+        }
+    }
+    assert_eq!(bad, 0, "every piece heard at its place with its loudness");
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("bobine-{}-", std::process::id()))).collect();
+    assert!(left.is_empty(), "temporary files removed");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -818,7 +818,8 @@ impl App {
         let jumped = self.last_play_t >= 0.0 && (t - self.last_play_t).abs() > 0.05;
         let need = match &self.audio {
             None => self.last_play_t < 0.0 || jumped,
-            Some((_, _, k)) => *k != key || jumped,
+            // With many clips, the sound is played in stretches: start the next one in time.
+            Some((pb, _, k)) => *k != key || jumped || (pb.until < self.p.duration() - 0.01 && t >= pb.until - 0.005),
         };
         if !need {
             return;
