@@ -423,7 +423,9 @@ fn draw_layer(
 
     // 1) Resample the source into the layer buffer.
     let (wf, hf) = (w as f32, h as f32);
-    for y in 0..h {
+    par_rows(layer, w, h, |y0, rows| {
+    for (ry_, row) in rows.chunks_mut(w as usize).enumerate() {
+        let y = y0 + ry_ as u32;
         for x in 0..w {
             let (mut px, mut py) = (x as f32 + 0.5, y as f32 + 0.5);
             // Progressive zoom: look at a smaller part of the picture, around the camera centre.
@@ -438,8 +440,7 @@ fn draw_layer(
             dx = if mirror { -rx } else { rx };
             let sx = dx / fit + sw * 0.5;
             let sy = ry / fit + sh * 0.5;
-            let idx = (y * w + x) as usize;
-            layer[idx] = if sx < 0.0 || sy < 0.0 || sx >= sw || sy >= sh {
+            row[x as usize] = if sx < 0.0 || sy < 0.0 || sx >= sw || sy >= sh {
                 [0, 0, 0, 0]
             } else {
                 match source {
@@ -449,6 +450,7 @@ fn draw_layer(
             };
         }
     }
+    });
 
     // 2) Blur.
     let blur = fv(FilterKind::Blur);
@@ -469,15 +471,19 @@ fn draw_layer(
     let opacity = (lp.opacity * fv(FilterKind::Opacity)).clamp(0.0, 1.0);
     let any_color = bright != 0.0 || contrast != 1.0 || sat != 1.0 || gray > 0.0 || sepia > 0.0 || invert > 0.0 || temp != 0.0;
     let wipe_x = lp.wipe.map(|p| p * w as f32);
-    for y in 0..h {
+    let layer: &[[u8; 4]] = layer;
+    let (dim, w_us) = (lp.dim, w as usize);
+    par_rows(canvas, w, h, |y0, rows| {
+    for (ry_, crow) in rows.chunks_mut(w_us).enumerate() {
+        let y = y0 + ry_ as u32;
+        let lrow = &layer[y as usize * w_us..(y as usize + 1) * w_us];
         for x in 0..w {
             if let Some(wx) = wipe_x {
                 if x as f32 >= wx {
                     continue;
                 }
             }
-            let idx = (y * w + x) as usize;
-            let s = layer[idx];
+            let s = lrow[x as usize];
             if s[3] == 0 {
                 continue;
             }
@@ -533,16 +539,36 @@ fn draw_layer(
                 g *= f;
                 b *= f;
             }
-            r = r.clamp(0.0, 1.0) * lp.dim;
-            g = g.clamp(0.0, 1.0) * lp.dim;
-            b = b.clamp(0.0, 1.0) * lp.dim;
+            r = r.clamp(0.0, 1.0) * dim;
+            g = g.clamp(0.0, 1.0) * dim;
+            b = b.clamp(0.0, 1.0) * dim;
             let a = s[3] as f32 / 255.0 * opacity;
-            let c = &mut canvas[idx];
+            let c = &mut crow[x as usize];
             c[0] += (r - c[0]) * a;
             c[1] += (g - c[1]) * a;
             c[2] += (b - c[2]) * a;
         }
     }
+    });
+}
+
+/// Run `f(first row, rows)` over bands of rows of a picture buffer, on several processor cores
+/// for big pictures.
+fn par_rows<T: Send>(buf: &mut [T], w: u32, h: u32, f: impl Fn(u32, &mut [T]) + Sync) {
+    let (w, h) = (w as usize, h as usize);
+    let buf = &mut buf[..w * h];
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+    if cores <= 1 || w * h < 120_000 {
+        f(0, buf);
+        return;
+    }
+    let band = h.div_ceil(cores);
+    std::thread::scope(|sc| {
+        for (i, chunk) in buf.chunks_mut(band * w).enumerate() {
+            let f = &f;
+            sc.spawn(move || f((i * band) as u32, chunk));
+        }
+    });
 }
 
 #[inline]

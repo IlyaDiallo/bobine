@@ -1183,12 +1183,12 @@ fn preview_reads_hd_film_fast_enough() {
     store.fps = 25.0;
     let start = std::time::Instant::now();
     for k in 0..12 {
-        assert!(store.frame(&media, &c, (k * 7 % 19) as f64 + 0.5, 480, 270).is_some());
+        assert!(store.frame(&media, &c, (k * 7 % 19) as f64 + 0.5, 960, 540).is_some());
     }
     let jump = start.elapsed().as_secs_f64() / 12.0;
     let start = std::time::Instant::now();
     for n in 0..125 {
-        assert!(store.frame(&media, &c, 2.0 + n as f64 / 25.0, 480, 270).is_some());
+        assert!(store.frame(&media, &c, 2.0 + n as f64 / 25.0, 960, 540).is_some());
     }
     let play = start.elapsed().as_secs_f64();
     eprintln!("jump {jump:.3}s, 5 s of playback read in {play:.2}s");
@@ -1220,14 +1220,27 @@ fn window_preview_in_background_follows_playback() {
         false
     };
     assert!(wait_picture(&mut app, &mut t), "first picture arrives");
+    // The first one is made before the player's size on screen is known.
+    app.t = 5.0;
+    assert!(wait_picture(&mut app, &mut t));
     let w0 = app.last_frame.as_ref().unwrap().width();
+    let fit = (app.player_px.round() as u32).min(1920).max(640);
+    assert_eq!(w0, fit, "as sharp as the player on screen");
     app.t = 6.0;
     let ok = wait_picture(&mut app, &mut t);
     assert!(ok, "a new picture after moving the red line");
     assert_eq!(app.last_frame.as_ref().unwrap().width(), w0);
     app.playing = true;
-    assert!(wait_picture(&mut app, &mut t), "picture while playing");
-    assert!(app.last_frame.as_ref().unwrap().width() < w0, "lighter picture while playing");
+    // A picture asked for before may still arrive first: wait for the ones made while playing.
+    let mut lighter = false;
+    for _ in 0..5 {
+        assert!(wait_picture(&mut app, &mut t), "picture while playing");
+        if app.last_frame.as_ref().unwrap().width() < w0 {
+            lighter = true;
+            break;
+        }
+    }
+    assert!(lighter, "lighter picture while playing");
     app.playing = false;
 }
 
@@ -1939,5 +1952,51 @@ fn silences_cut_on_every_track() {
             assert_eq!(films.len(), 1, "only the voice is cut");
             assert_eq!(app.p.clip(tid).unwrap().duration(), 4.0);
         }
+    }
+}
+
+/// Long films (36 minutes and more): « Tout voir » shows the whole film, and the preview is as
+/// sharp as the player on screen (lighter while playing, never bigger than the film).
+#[test]
+fn long_films_fit_and_preview_follows_the_screen() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut p = Project::new(Format::Landscape);
+    let film = p.add_media(Media { id: 0, name: "film".into(), path: None, kind: MediaKind::Color, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [1, 2, 3, 255] });
+    let mut c = p.make_clip(film, MAIN_TRACK, 0.0).unwrap();
+    c.src_out = 36.0 * 60.0;
+    p.insert_clip(c);
+    app.p = p;
+    app.fit_all(1200.0);
+    assert!(app.pps * (36.0 * 60.0) <= 1200.0, "whole film on screen: {} px/s", app.pps);
+    let ten_hours = 10.0 * 3600.0;
+    assert!(crate::app::MIN_PPS * ten_hours <= 1200.0, "even 10 hours fit");
+
+    let size = |long: f32| crate::app::preview_size(&app.p, crate::app::PlayerMode::Project, None, long);
+    assert_eq!(size(1500.0), (1500, 843), "large screen: sharp picture");
+    assert_eq!(size(4000.0), (1920, 1080), "never bigger than the film");
+}
+
+/// How long the picture of a frame takes to put together at playback sizes for large screens.
+#[test]
+#[ignore]
+fn compose_speed_at_screen_sizes() {
+    let mut p = Project::new(Format::Landscape);
+    let m = p.add_media(Media { id: 0, name: "photo".into(), path: Some("/tmp/z.png".into()), kind: MediaKind::Image, duration: 3600.0, duration_known: true, width: 1920, height: 1080, has_audio: false, color: [0; 4] });
+    let c = p.make_clip(m, MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    let mut store = MediaStore::new(TextRenderer::new());
+    store.images.insert(m, std::sync::Arc::new(image::RgbaImage::from_pixel(1920, 1080, image::Rgba([10, 20, 30, 255]))));
+    let text = TextRenderer::new();
+    for (w, h) in [(480u32, 270u32), (960, 540), (1280, 720), (1920, 1080)] {
+        let t0 = std::time::Instant::now();
+        for k in 0..10 {
+            render::render_frame(&p, k as f64 * 0.04, w, h, &mut store, &text);
+        }
+        eprintln!("{w}x{h}: {:.1} ms per frame", t0.elapsed().as_secs_f64() * 100.0);
     }
 }

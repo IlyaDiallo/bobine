@@ -123,15 +123,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let width = ui.available_width().max(200.0) + 400.0;
                 if ui.button("↔ Tout voir").on_hover_text("Ajuste le zoom pour voir tout le montage.").clicked() {
-                    let d = self.p.duration().max(5.0);
-                    let canvas = (ui.ctx().content_rect().width() - HEADER - 40.0).max(200.0);
                     let _ = width;
-                    self.pps = (canvas / d as f32 * 0.95).clamp(2.0, 600.0);
-                    self.scroll = 0.0;
+                    self.fit_all((ui.ctx().content_rect().width() - HEADER - 40.0).max(200.0));
                 }
                 let mut z = self.pps.ln();
                 if ui
-                    .add(egui::Slider::new(&mut z, 1.0f32..=6.4).show_value(false))
+                    .add(egui::Slider::new(&mut z, MIN_PPS.ln()..=MAX_PPS.ln()).show_value(false))
                     .on_hover_text("Zoom de la frise (Ctrl + molette, touches + et −)")
                     .changed()
                 {
@@ -140,6 +137,13 @@ impl App {
                 ui.label("🔍");
             });
         });
+    }
+
+    /// « Tout voir »: the whole film in `canvas` pixels of timeline.
+    pub fn fit_all(&mut self, canvas: f32) {
+        let d = self.p.duration().max(5.0);
+        self.pps = (canvas / d as f32 * 0.95).clamp(MIN_PPS, MAX_PPS);
+        self.scroll = 0.0;
     }
 
     fn snap(&self, t: f64, exclude: Option<u64>) -> (f64, Option<f64>) {
@@ -193,7 +197,7 @@ impl App {
             if zoom != 1.0 {
                 if let Some(h) = hover {
                     let t_at = self.scroll + ((h.x - x0) / self.pps) as f64;
-                    self.pps = (self.pps * zoom).clamp(2.0, 600.0);
+                    self.pps = (self.pps * zoom).clamp(MIN_PPS, MAX_PPS);
                     self.scroll = (t_at - ((h.x - x0) / self.pps) as f64).max(0.0);
                 }
             } else if hover.map(|h| h.x < x0).unwrap_or(false) && max_v > 0.0 {
@@ -521,8 +525,8 @@ impl App {
         // Ruler.
         let ruler = Rect::from_min_max(pos2(x0, rect.top()), pos2(rect.right(), rect.top() + RULER));
         painter.rect_filled(ruler, 0.0, Color32::from_rgb(33, 36, 44));
-        let steps = [self.p.frame(), 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0];
-        let major = steps.iter().copied().find(|s| *s as f32 * pps >= 72.0).unwrap_or(1800.0);
+        let steps = [self.p.frame(), 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0];
+        let major = steps.iter().copied().find(|s| *s as f32 * pps >= 72.0).unwrap_or(14400.0);
         let minor = major / 5.0;
         let rp = painter.with_clip_rect(ruler);
         let t_end = to_t(rect.right());

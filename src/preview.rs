@@ -143,7 +143,9 @@ impl Worker {
 fn remember(cache: &mut VecDeque<(FrameKey, Arc<RgbaImage>)>, key: FrameKey, img: Arc<RgbaImage>) {
     cache.retain(|(k, _)| *k != key);
     cache.push_back((key, img));
-    while cache.len() > CACHE {
+    // At most CACHE pictures, and at most about 200 MB (big pictures on a large screen).
+    let bytes = |c: &VecDeque<(FrameKey, Arc<RgbaImage>)>| c.iter().map(|(_, i)| i.as_raw().len()).sum::<usize>();
+    while cache.len() > CACHE || cache.len() > 1 && bytes(cache) > 200_000_000 {
         cache.pop_front();
     }
 }

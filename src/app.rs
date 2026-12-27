@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// Timeline zoom, in pixels per second: from about 10 hours on one screen to a few frames.
+pub const MIN_PPS: f32 = 0.02;
+pub const MAX_PPS: f32 = 600.0;
 pub const ACCENT: Color32 = Color32::from_rgb(255, 140, 64);
 pub const ACCENT_DARK: Color32 = Color32::from_rgb(150, 78, 30);
 pub const BLUE: Color32 = Color32::from_rgb(86, 156, 255);
@@ -184,6 +187,8 @@ pub struct App {
     pub gather_after_save: bool,
     /// « Mes fichiers »: all (0), only inside the project's folder (1), only outside (2).
     pub loc_filter: u8,
+    /// Longest side of the player's picture on screen, in real pixels (last frame).
+    pub player_px: f32,
     /// Inside / outside answers, by project and file (asking the disk every frame is slow).
     pub outside_cache: std::cell::RefCell<HashMap<(PathBuf, String), bool>>,
     /// Scroll the clip settings to this section on the next frame (« blancs », « sous-titres »).
@@ -333,6 +338,7 @@ impl App {
             gather_job: None,
             gather_after_save: false,
             loc_filter: 0,
+            player_px: 960.0,
             outside_cache: Default::default(),
             section_focus: None,
             transcribe: None,
@@ -2358,10 +2364,10 @@ impl App {
             }
         }
         if plus {
-            self.pps = (self.pps * 1.25).min(600.0);
+            self.pps = (self.pps * 1.25).min(MAX_PPS);
         }
         if minus {
-            self.pps = (self.pps / 1.25).max(4.0);
+            self.pps = (self.pps / 1.25).max(MIN_PPS);
         }
         if esc {
             self.sel = None;
@@ -2495,7 +2501,17 @@ impl App {
         // Playing or dragging on the timeline: a lighter picture, quicker to make.
         let dragging = self.drag.is_some();
         let lively = self.playing || dragging;
-        let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)), lively && self.pv.is_some());
+        // As sharp as the player on screen (in real pixels), a bit lighter while playing and
+        // lighter still while dragging.
+        let screen = self.player_px.max(320.0);
+        let long_side = if !(lively && self.pv.is_some()) {
+            screen.clamp(640.0, 1920.0)
+        } else if dragging {
+            480.0
+        } else {
+            (screen * 0.75).clamp(480.0, 1280.0)
+        };
+        let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)), long_side);
         let t = self.cur_time();
         let frame_idx = (t * self.p.fps).floor() as i64;
         // While choosing the zoom's point, the selected clip is shown without its zoom.
@@ -2648,13 +2664,14 @@ impl App {
     }
 }
 
-/// Size of the preview picture; `lively` (playing, dragging): a lighter one, quicker to make.
-pub fn preview_size(p: &Project, mode: PlayerMode, m: Option<&Media>, lively: bool) -> (u32, u32) {
+/// Size of the preview picture, `long_side` pixels on its longest side (never more than the
+/// film itself).
+pub fn preview_size(p: &Project, mode: PlayerMode, m: Option<&Media>, long_side: f32) -> (u32, u32) {
     let (w, h) = match (mode, m) {
         (PlayerMode::Source, Some(m)) if m.width > 0 && m.height > 0 => (m.width, m.height),
         _ => (p.width, p.height),
     };
-    let s = if lively { 480.0 } else { 640.0 } / w.max(h) as f32;
+    let s = long_side.min(w.max(h) as f32) / w.max(h) as f32;
     (((w as f32 * s) as u32).max(2), ((h as f32 * s) as u32).max(2))
 }
 

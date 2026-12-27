@@ -645,6 +645,12 @@ impl App {
         let avail = ui.available_size();
         let controls_h = if self.mode == PlayerMode::Source { 120.0 } else { 80.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(avail.x, (avail.y - controls_h).max(80.0)), Sense::click());
+        {
+            // How big the picture really is on screen, for a preview just as sharp.
+            let (w, h) = (self.p.width.max(1) as f32, self.p.height.max(1) as f32);
+            let fit = ((rect.width() - 8.0) / w).min((rect.height() - 8.0) / h).max(0.0);
+            self.player_px = w.max(h) * fit * ui.ctx().pixels_per_point();
+        }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 8.0, Color32::from_rgb(10, 10, 12));
         if let Some(tex) = tex {
