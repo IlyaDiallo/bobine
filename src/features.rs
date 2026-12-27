@@ -186,6 +186,28 @@ impl Feature {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct WindowState {
+    /// Inside size (logical points).
+    pub size: [f32; 2],
+    /// Top left corner on the screen, when the system tells it (not under Wayland).
+    pub pos: Option<[f32; 2]>,
+    pub maximized: bool,
+}
+
+impl WindowState {
+    /// Something sensible to open with (a screen unplugged since, a tiny window…).
+    pub fn usable(&self) -> Option<WindowState> {
+        let ok = |v: f32| v.is_finite();
+        if !self.size.iter().all(|v| ok(*v)) {
+            return None;
+        }
+        let size = [self.size[0].clamp(980.0, 8000.0), self.size[1].clamp(620.0, 5000.0)];
+        let pos = self.pos.filter(|p| p.iter().all(|v| ok(*v) && *v > -200.0 && *v < 10000.0));
+        Some(WindowState { size, pos, maximized: self.maximized })
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Milestones {
     pub imported: u32,
@@ -234,6 +256,12 @@ pub struct Settings {
     /// Copy the files added into the project's folder.
     #[serde(default)]
     pub copy_imports: bool,
+    /// The window as it was left (size, position, maximized) — never the full screen.
+    #[serde(default)]
+    pub window: Option<WindowState>,
+    /// Widths of « Mes fichiers » and the settings panel, height of the timeline.
+    #[serde(default)]
+    pub panels: Option<[f32; 3]>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -337,6 +365,8 @@ impl Default for Settings {
             title_defaults: None,
             reopen_last: false,
             copy_imports: false,
+            window: None,
+            panels: None,
         }
     }
 }

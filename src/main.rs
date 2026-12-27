@@ -66,6 +66,15 @@ fn main() -> eframe::Result {
         .with_inner_size([1440.0, 880.0])
         .with_min_inner_size([980.0, 620.0])
         .with_icon(std::sync::Arc::new(icon::window_icon()));
+    // The window as it was left last time (not for check pictures, always the same size).
+    if !shot {
+        if let Some(w) = features::Settings::load().window.and_then(|w| w.usable()) {
+            viewport = viewport.with_inner_size(w.size).with_maximized(w.maximized);
+            if let Some(p) = w.pos {
+                viewport = viewport.with_position(p);
+            }
+        }
+    }
     if shot {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]

@@ -2050,3 +2050,55 @@ fn fullscreen_preview_and_back() {
     step(&mut app, vec![key(egui::Key::Escape)]);
     assert!(!app.fullscreen, "Échap: back");
 }
+
+/// The window and the panels are kept as they were left (never the full screen), and come back
+/// at the next start; a window left on a screen unplugged since is brought back.
+#[test]
+fn window_and_panels_are_remembered() {
+    let _turn = settings_lock();
+    use crate::features::WindowState;
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut t = 0.0;
+    let mut run = |app: &mut crate::app::App, n: usize, maximized: bool| {
+        for _ in 0..n {
+            t += 0.05;
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1300.0, 800.0)));
+            input.time = Some(t);
+            let vp = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            vp.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(130.0, 90.0), egui::vec2(1300.0, 800.0)));
+            vp.outer_rect = Some(egui::Rect::from_min_size(egui::pos2(120.0, 60.0), egui::vec2(1320.0, 830.0)));
+            vp.maximized = Some(maximized);
+            let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+            out.textures_delta.clear();
+        }
+    };
+    run(&mut app, 60, false);
+    let w = app.s.window.expect("window kept");
+    assert_eq!(w, WindowState { size: [1300.0, 800.0], pos: Some([120.0, 60.0]), maximized: false });
+    let panels = app.s.panels.expect("panels kept");
+    assert!(panels[0] >= 230.0 && panels[2] >= 190.0, "{panels:?}");
+    let saved = crate::features::Settings::load();
+    assert_eq!(saved.window, Some(w), "written to the settings file");
+    // Maximized: remembered, with the normal size kept for later.
+    run(&mut app, 5, true);
+    assert_eq!(app.s.window.unwrap(), WindowState { maximized: true, ..w });
+    // Full screen preview: nothing changes.
+    run(&mut app, 2, false);
+    let before = app.s.window;
+    app.fullscreen = true;
+    app.s.window = before;
+    run(&mut app, 5, false);
+    assert_eq!(app.s.window, before);
+    // A window left far away (screen unplugged) or tiny comes back usable.
+    let odd = WindowState { size: [300.0, 200.0], pos: Some([25000.0, 40.0]), maximized: false }.usable().unwrap();
+    assert_eq!(odd, WindowState { size: [980.0, 620.0], pos: None, maximized: false });
+    app.s.window = None;
+    app.s.panels = None;
+    app.s.save();
+}

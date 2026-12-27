@@ -192,6 +192,8 @@ pub struct App {
     /// The preview fills the whole screen; when the mouse last moved there.
     pub fullscreen: bool,
     pub fs_moved: f64,
+    /// When the window or the panels last changed (saved a moment later).
+    pub layout_changed: Option<f64>,
     /// Inside / outside answers, by project and file (asking the disk every frame is slow).
     pub outside_cache: std::cell::RefCell<HashMap<(PathBuf, String), bool>>,
     /// Scroll the clip settings to this section on the next frame (« blancs », « sous-titres »).
@@ -344,6 +346,7 @@ impl App {
             player_px: 960.0,
             fullscreen: false,
             fs_moved: 0.0,
+            layout_changed: None,
             outside_cache: Default::default(),
             section_focus: None,
             transcribe: None,
@@ -1533,6 +1536,52 @@ impl App {
     fn request_save_as(&mut self) {
         if !cfg!(test) && self.screenshot.is_none() && !self.save(true) {
             self.gather_after_save = false;
+        }
+    }
+
+    /// Keep the window (size, place, maximized) and the panel sizes for next time — not while
+    /// the preview is in full screen, nor in check pictures.
+    fn remember_layout(&mut self, ctx: &egui::Context, panels: [f32; 3]) {
+        if self.screenshot.is_some() || self.fullscreen || self.now < 1.0 {
+            return;
+        }
+        let (inner, outer, maximized, fullscreen, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
+        });
+        if fullscreen || minimized {
+            return;
+        }
+        let mut changed = false;
+        let round = |v: f32| v.round();
+        let panels = panels.map(round);
+        if self.s.panels != Some(panels) {
+            self.s.panels = Some(panels);
+            changed = true;
+        }
+        if let Some(inner) = inner {
+            let old = self.s.window;
+            // Maximized: keep the normal size and place for when it is no longer.
+            let w = if maximized {
+                old.map(|o| crate::features::WindowState { maximized: true, ..o }).unwrap_or(crate::features::WindowState { size: [round(inner.width()), round(inner.height())], pos: None, maximized: true })
+            } else {
+                crate::features::WindowState { size: [round(inner.width()), round(inner.height())], pos: outer.map(|o| [round(o.min.x), round(o.min.y)]), maximized: false }
+            };
+            if old != Some(w) {
+                self.s.window = Some(w);
+                changed = true;
+            }
+        }
+        if changed {
+            self.layout_changed = Some(self.now);
+        }
+        if let Some(t) = self.layout_changed {
+            if self.now - t > 1.5 {
+                self.s.save();
+                self.layout_changed = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
         }
     }
 
@@ -2837,6 +2886,9 @@ fn setup_style(ctx: &egui::Context) {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.layout_changed.is_some() {
+            self.s.save();
+        }
         crate::safety::end_session();
         // A downloaded update installs as Bobine closes (the package one only when asked: it needs the password).
         if let Some(crate::updater::UpdState::Ready { staged, .. }) = self.upd_state() {
@@ -2951,9 +3003,10 @@ impl App {
         const LEFT_MIN: f32 = 230.0;
         const RIGHT_MIN: f32 = 280.0;
         let timeline_max = (ui.available_height() - PLAYER_MIN_H).max(190.0);
-        egui::Panel::bottom("timeline")
+        let saved = self.s.panels.unwrap_or([290.0, 340.0, 300.0]);
+        let tl = egui::Panel::bottom("timeline")
             .resizable(true)
-            .default_size(300.0)
+            .default_size(saved[2])
             .min_size(190.0)
             .max_size(timeline_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::symmetric(8, 6)))
@@ -2962,7 +3015,7 @@ impl App {
         let left_max = (total_w - PLAYER_MIN_W - self.right_w.max(RIGHT_MIN)).max(LEFT_MIN);
         let left = egui::Panel::left("bin")
             .resizable(true)
-            .default_size(290.0)
+            .default_size(saved[0])
             .min_size(LEFT_MIN)
             .max_size(left_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(10)))
@@ -2970,12 +3023,13 @@ impl App {
         let right_max = (total_w - left.response.rect.width() - PLAYER_MIN_W).max(RIGHT_MIN);
         let right = egui::Panel::right("props")
             .resizable(true)
-            .default_size(340.0)
+            .default_size(saved[1])
             .min_size(RIGHT_MIN)
             .max_size(right_max)
             .frame(egui::Frame::new().fill(BG0).inner_margin(Margin::same(10)))
             .show(ui, |ui| self.right_panel(ui));
         self.right_w = right.response.rect.width();
+        self.remember_layout(&ctx, [left.response.rect.width(), self.right_w, tl.response.rect.height()]);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(18, 19, 23)).inner_margin(Margin::same(10)))
             .show(ui, |ui| self.player(ui));
