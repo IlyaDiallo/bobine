@@ -1766,3 +1766,43 @@ fn whisper_writes_what_is_said() {
     }
     eprintln!("done in {:.1} s", t0.elapsed().as_secs_f32());
 }
+
+/// .srt subtitle files (CapCut, YouTube…): read whatever their encoding and line endings, and
+/// placed as titles at their times; importing again replaces instead of adding.
+#[test]
+fn srt_files_become_subtitles() {
+    let _turn = settings_lock();
+    use crate::transcribe::parse_srt;
+    let srt = "\u{feff}1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Bonjour</i> à tous\r\n{\\an8}deuxième ligne\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000 X1:0\r\nOn y va !\r\n3\r\n00:01:02.5 --> 00:01:04,000\r\nSans ligne vide avant\r\n";
+    let segs = parse_srt(srt.as_bytes());
+    assert_eq!(segs.len(), 3, "{segs:?}");
+    assert_eq!(segs[0].text, "Bonjour à tous\ndeuxième ligne");
+    assert_eq!((segs[0].start, segs[0].end), (1.0, 3.5));
+    assert_eq!(segs[1].text, "On y va !");
+    assert_eq!(segs[2].start, 62.5);
+    // Old Windows encoding: « é » is one byte.
+    let latin = b"1\n00:00:00,000 --> 00:00:02,000\nCaf\xe9\n";
+    assert_eq!(parse_srt(latin)[0].text, "Café");
+    assert!(parse_srt(b"pas un fichier de sous-titres").is_empty());
+
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let (p, _) = three_clips();
+    app.p = p;
+    let dir = std::env::temp_dir().join("bobine-srt-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("capcut.srt");
+    std::fs::write(&f, srt).unwrap();
+    app.import_paths(vec![f.clone()]);
+    let track = app.p.tracks.iter().position(|t| t.name == "Sous-titres").expect("track");
+    let subs: Vec<_> = app.p.clips.iter().filter(|c| c.track == track).cloned().collect();
+    assert_eq!(subs.len(), 3);
+    assert!((subs[0].start - 1.0).abs() < 1e-9 && (subs[0].duration() - 2.5).abs() < 1e-9);
+    assert_eq!(subs[0].text.as_ref().unwrap().text, "Bonjour à tous\ndeuxième ligne");
+    app.import_paths(vec![f]);
+    assert_eq!(app.p.clips.iter().filter(|c| c.track == track).count(), 3, "replaced, not doubled");
+    let _ = std::fs::remove_dir_all(&dir);
+}

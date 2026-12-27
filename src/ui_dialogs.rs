@@ -442,7 +442,7 @@ impl App {
             let r = ctx.content_rect();
             p.rect_filled(r, 0.0, Color32::from_black_alpha(170));
             p.rect_stroke(r.shrink(20.0), 16.0, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, "Déposez vos fichiers (ou un zip) pour les importer", FontId::proportional(28.0), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, "Déposez vos fichiers (ou un zip, ou des sous-titres .srt) pour les importer", FontId::proportional(28.0), Color32::WHITE);
         }
         if !self.toasts.is_empty() {
             egui::Area::new(egui::Id::new("toasts")).anchor(Align2::CENTER_TOP, vec2(0.0, 100.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {

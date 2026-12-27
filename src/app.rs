@@ -494,7 +494,7 @@ impl App {
     // ---------- media ----------
 
     pub fn import_dialog(&mut self) {
-        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "rawr", "zip"];
+        let mut exts: Vec<&str> = vec!["png", "jpg", "jpeg", "gif", "bmp", "webp", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg", "mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "rawr", "zip", "srt"];
         let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
         let upper_refs: Vec<&str> = upper.iter().map(|s| s.as_str()).collect();
         exts.extend(upper_refs);
@@ -506,7 +506,7 @@ impl App {
         self.background(move || {
             let files = rfd::FileDialog::new()
                 .set_title("Choisissez vos vidéos, photos et sons")
-                .add_filter("Vidéos, photos, sons et zip", &exts)
+                .add_filter("Vidéos, photos, sons, zip et sous-titres (.srt)", &exts)
                 .add_filter("Tous les fichiers", &["*"])
                 .pick_files();
             Bg::Picked(files.unwrap_or_default())
@@ -580,6 +580,10 @@ impl App {
     pub fn import_paths(&mut self, paths: Vec<PathBuf>) {
         let mut files = Vec::new();
         for path in paths {
+            if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("srt")).unwrap_or(false) {
+                self.import_srt(&path);
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("bobine") || e.eq_ignore_ascii_case("mlt")).unwrap_or(false) {
                 self.pending_open_path = Some(path);
                 self.request(Pending::Open);
@@ -1338,7 +1342,34 @@ impl App {
     /// bottom of the picture (replacing the subtitles already there for this clip).
     pub fn add_subtitles(&mut self, clip_id: u64, segs: &[crate::transcribe::Segment]) -> usize {
         let Some(c) = self.p.clip(clip_id).cloned() else { return 0 };
-        self.checkpoint("Sous-titres automatiques");
+        let items: Vec<(f64, f64, String)> = segs.iter().map(|s| (c.start + s.start / c.speed, (c.start + s.end / c.speed).min(c.end()), s.text.clone())).collect();
+        self.place_subtitles(items, (c.start, c.end()), "Sous-titres automatiques")
+    }
+
+    /// Import a .srt subtitle file: its lines become titles on the « Sous-titres » track, at
+    /// their times from the start of the film.
+    pub fn import_srt(&mut self, path: &std::path::Path) {
+        let segs = std::fs::read(path).map(|b| crate::transcribe::parse_srt(&b)).unwrap_or_default();
+        if segs.is_empty() {
+            self.toast(format!("Aucun sous-titre lisible dans « {} ».", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), ToastKind::Warn);
+            return;
+        }
+        let max = self.subtitle_chars();
+        let items: Vec<(f64, f64, String)> = segs.iter().map(|s| (s.start, s.end, s.text.lines().map(|l| crate::transcribe::wrap(l, max)).collect::<Vec<_>>().join("\n"))).collect();
+        let span = (segs[0].start, segs.iter().map(|s| s.end).fold(0.0, f64::max));
+        let n = self.place_subtitles(items, span, "Importer des sous-titres");
+        let film = self.p.duration();
+        let mut msg = format!("💬 {n} sous-titre{} importé{} sur la piste « Sous-titres ».", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" });
+        if film > 0.0 && span.1 > film + 1.0 {
+            msg += " Certains vont au-delà de la fin du montage actuel.";
+        }
+        self.toast(msg, ToastKind::Success);
+    }
+
+    /// Titles at the bottom of the picture on the « Sous-titres » track, one per (start, end,
+    /// text) in film time; the subtitles already there between `span` are replaced.
+    pub fn place_subtitles(&mut self, items: Vec<(f64, f64, String)>, span: (f64, f64), label: &str) -> usize {
+        self.checkpoint(label);
         let track = match self.p.tracks.iter().position(|t| t.name == "Sous-titres" && t.kind == TrackKind::Video) {
             Some(t) => t,
             None => {
@@ -1347,22 +1378,26 @@ impl App {
             }
         };
         let eps = 0.01;
-        self.p.clips.retain(|o| !(o.track == track && o.start >= c.start - eps && o.end() <= c.end() + eps));
+        self.p.clips.retain(|o| !(o.track == track && o.start >= span.0 - eps && o.end() <= span.1 + eps));
         let media = match self.p.media.iter().find(|m| m.kind == MediaKind::Title && m.name == "Sous-titres") {
             Some(m) => m.id,
             None => self.p.add_media(Media { id: 0, name: "Sous-titres".into(), path: None, kind: MediaKind::Title, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0, 0, 0, 0] }),
         };
         let mut placed = 0;
-        let times: Vec<(f64, f64)> = segs.iter().map(|s| (c.start + s.start / c.speed, (c.start + s.end / c.speed).min(c.end()))).collect();
-        for (i, s) in segs.iter().enumerate() {
-            let (a, mut b) = times[i];
-            if let Some(next) = times.get(i + 1) {
-                b = b.min(next.0);
+        for i in 0..items.len() {
+            let (a, mut b, ref text) = items[i];
+            if let Some(next) = items.get(i + 1) {
+                if next.0 > a {
+                    b = b.min(next.0);
+                }
             }
-            if a >= c.end() - 0.05 || b - a < 0.2 {
+            if b > span.1 {
+                b = span.1;
+            }
+            if b - a < 0.2 || a < 0.0 {
                 continue;
             }
-            // Another clip already on the track at that moment (outside this clip): skip.
+            // Another clip already on the track at that moment (outside the span): skip.
             if self.p.clips.iter().any(|o| o.track == track && o.start < b - eps && o.end() > a + eps) {
                 continue;
             }
@@ -1370,7 +1405,7 @@ impl App {
             t.src_out = t.src_in + (b - a);
             t.fade_in = 0.0;
             t.fade_out = 0.0;
-            t.text = Some(TextStyle { text: s.text.clone(), size: 0.055, background: true, bg_color: [0, 0, 0, 150], shadow: false, pos: TextPos::Bottom, ..TextStyle::default() });
+            t.text = Some(TextStyle { text: text.clone(), size: 0.055, background: true, bg_color: [0, 0, 0, 150], shadow: false, pos: TextPos::Bottom, ..TextStyle::default() });
             self.p.clips.push(t);
             placed += 1;
         }

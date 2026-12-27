@@ -230,3 +230,65 @@ pub fn wrap(text: &str, max: usize) -> String {
     }
     lines.join("\n")
 }
+
+/// Subtitles from a .srt file (CapCut, YouTube…): times in seconds and text, in order.
+pub fn parse_srt(bytes: &[u8]) -> Vec<Segment> {
+    // UTF-8 (with or without its mark), else the old Western encoding (each byte a letter).
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t.trim_start_matches('\u{feff}').to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    };
+    let time = |s: &str| -> Option<f64> {
+        let s = s.trim().replace(',', ".");
+        let mut parts = s.split(':').rev();
+        let sec: f64 = parts.next()?.trim().parse().ok()?;
+        let min: f64 = parts.next().map(|m| m.trim().parse().ok()).unwrap_or(Some(0.0))?;
+        let hour: f64 = parts.next().map(|h| h.trim().parse().ok()).unwrap_or(Some(0.0))?;
+        Some(hour * 3600.0 + min * 60.0 + sec)
+    };
+    // Formatting marks: <i>, </b>, <font …>, {\an8}…
+    let clean = |l: &str| -> String {
+        let mut out = String::new();
+        let mut skip: Option<char> = None;
+        for ch in l.chars() {
+            match (skip, ch) {
+                (None, '<') => skip = Some('>'),
+                (None, '{') => skip = Some('}'),
+                (Some(end), c) if c == end => skip = None,
+                (Some(_), _) => {}
+                (None, c) => out.push(c),
+            }
+        }
+        out.trim().to_string()
+    };
+    let mut segs = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some((a, b)) = lines[i].split_once("-->") {
+            let b = b.split_whitespace().next().unwrap_or("");
+            if let (Some(start), Some(end)) = (time(a), time(b)) {
+                let mut body = Vec::new();
+                i += 1;
+                while i < lines.len() && !lines[i].trim().is_empty() {
+                    // A block without its blank line: the next number and time line start a new one.
+                    if lines[i].trim().chars().all(|c| c.is_ascii_digit()) && lines.get(i + 1).is_some_and(|n| n.contains("-->")) {
+                        break;
+                    }
+                    let l = clean(lines[i]);
+                    if !l.is_empty() {
+                        body.push(l);
+                    }
+                    i += 1;
+                }
+                if !body.is_empty() && end > start {
+                    segs.push(Segment { start, end, text: body.join("\n") });
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    segs.sort_by(|a, b| a.start.total_cmp(&b.start));
+    segs
+}

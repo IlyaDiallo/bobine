@@ -36,6 +36,7 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
 - Sous-titres automatiques : ce qui est dit est écrit en titres au bon moment, sur l'ordinateur
   même (reconnaissance de la parole Whisper, environ 190 Mo téléchargés la première fois)
 - Filtre tremblement de l'image
+- Import des sous-titres .srt (par exemple exportés depuis CapCut ou YouTube)
 - Import direct des fichiers zip (par exemple des photos téléchargées) : pas besoin de les extraire
 - Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis
