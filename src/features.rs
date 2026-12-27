@@ -241,6 +241,9 @@ pub struct Settings {
     /// « Couper les blancs »: remove the same moments from the other tracks too.
     #[serde(default = "yes")]
     pub silence_all_tracks: bool,
+    /// Smoother preview: twice the project's frame rate (up to 60), when the computer keeps up.
+    #[serde(default)]
+    pub smooth_preview: bool,
     /// Look for a new version once a day, download it and install it when Bobine closes.
     #[serde(default = "yes")]
     pub auto_update: bool,
@@ -360,6 +363,7 @@ impl Default for Settings {
             bin_filter: BinFilter::All,
             all_tracks: true,
             silence_all_tracks: true,
+            smooth_preview: false,
             auto_update: true,
             last_update_check: 0,
             title_defaults: None,

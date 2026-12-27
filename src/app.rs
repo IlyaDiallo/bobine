@@ -2623,10 +2623,12 @@ impl App {
         };
         let (pw, ph) = preview_size(&self.p, self.mode, self.src_media.and_then(|id| self.p.media(id)), long_side);
         let t = self.cur_time();
-        let frame_idx = (t * self.p.fps).floor() as i64;
+        let fps = self.preview_fps();
+        let frame_idx = (t * fps).floor() as i64;
         // While choosing the zoom's point, the selected clip is shown without its zoom.
         let picking = self.zoom_pick && self.mode == PlayerMode::Project && self.sel.and_then(|id| self.p.clip(id)).is_some_and(|c| !c.zooms.is_empty());
-        let key = (self.rev * 2 + picking as u64, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
+        // The picture numbers depend on the preview's rate: each rate has its own pictures.
+        let key = ((self.rev * 2 + picking as u64) * 2 + self.s.smooth_preview as u64, frame_idx, self.mode == PlayerMode::Source, self.src_media, pw, ph);
         // Pictures made in the background since last time.
         if let Some(d) = self.pv.as_ref().and_then(|w| w.latest()) {
             let ci = egui::ColorImage::from_rgba_unmultiplied([d.img.width() as usize, d.img.height() as usize], d.img.as_raw());
@@ -2640,7 +2642,7 @@ impl App {
             return self.preview.clone();
         }
         self.last_key = Some(key);
-        self.store.fps = self.p.fps;
+        self.store.fps = fps;
         // The project to draw (the file preview is a small project holding just that file).
         let (project, t) = if self.mode == PlayerMode::Source {
             match self.src_media.and_then(|id| self.p.media(id)).cloned() {
@@ -2648,7 +2650,7 @@ impl App {
                     let mut tp = Project::new(self.p.format);
                     tp.width = pw;
                     tp.height = ph;
-                    tp.fps = self.p.fps;
+                    tp.fps = fps;
                     tp.media.push(m.clone());
                     if let Some(mut c) = tp.make_clip(m.id, MAIN_TRACK, 0.0) {
                         c.src_out = m.duration;
@@ -2662,9 +2664,10 @@ impl App {
                 None => (None, t),
             }
         } else {
-            let fresh = self.pv_project.as_ref().filter(|(r, _)| *r == key.0).map(|(_, p)| p.clone());
+            let fresh = self.pv_project.as_ref().filter(|(r, p)| *r == key.0 && p.fps == fps).map(|(_, p)| p.clone());
             let p = fresh.unwrap_or_else(|| {
                 let mut copy = self.p.clone();
+                copy.fps = fps;
                 if picking {
                     if let Some(c) = self.sel.and_then(|id| copy.clip_mut(id)) {
                         c.zooms.clear();
@@ -2697,6 +2700,26 @@ impl App {
             }
         }
         self.preview.clone()
+    }
+}
+
+impl App {
+    /// Pictures per second of the preview: the project's, or twice it (up to 60) when "Fluide" is on.
+    pub fn preview_fps(&self) -> f64 {
+        let f = self.p.fps.max(1.0);
+        if self.s.smooth_preview {
+            (f * 2.0).min(60.0).max(f)
+        } else {
+            f
+        }
+    }
+
+    /// Turn the smoother preview on or off (remembered for next time).
+    pub fn set_smooth_preview(&mut self, on: bool) {
+        self.s.smooth_preview = on;
+        self.s.save();
+        self.last_key = None;
+        self.pv_project = None;
     }
 }
 

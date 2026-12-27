@@ -508,6 +508,7 @@ impl FrameSource for MediaStore {
                         None => true,
                         Some(d) => {
                             d.path != path
+                                || (d.step * fps - 1.0).abs() > 1e-6
                                 || d.w != w
                                 || d.h != h
                                 || src_t < d.next_t - 1.5 * d.step

@@ -862,6 +862,17 @@ impl App {
             }
             let room = ui.available_width();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if room > 60.0 {
+                    let mut smooth = self.s.smooth_preview;
+                    let fps = if smooth { self.preview_fps() } else { (self.p.fps * 2.0).min(60.0).max(self.p.fps) };
+                    let tip = format!(
+                        "Aperçu fluide : {fps} images par seconde au lieu de {}, si l'ordinateur suit.\nUtile pour les vidéos filmées en 50 ou 60 images/s. Ne change pas la vidéo exportée.",
+                        self.p.fps
+                    );
+                    if ui.toggle_value(&mut smooth, RichText::new("🎞 Fluide").size(13.0)).on_hover_text(tip).changed() {
+                        self.set_smooth_preview(smooth);
+                    }
+                }
                 if self.on(Feature::Scopes) && room > 110.0 {
                     ui.toggle_value(&mut self.safe_guides, "⊞ Repères").on_hover_text("Affiche une grille des tiers et la zone de sécurité.");
                 }

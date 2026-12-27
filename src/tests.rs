@@ -2212,3 +2212,76 @@ fn sound_only_export() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// "🎞 Fluide": the preview makes twice the project's pictures per second (up to 60), the export
+/// keeps the project's rate, and the choice is remembered.
+#[test]
+fn smooth_preview_doubles_rate() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    app.set_smooth_preview(false);
+    assert_eq!(app.preview_fps(), app.p.fps);
+    app.set_smooth_preview(true);
+    app.p.fps = 25.0;
+    assert_eq!(app.preview_fps(), 50.0);
+    app.p.fps = 30.0;
+    assert_eq!(app.preview_fps(), 60.0);
+    app.p.fps = 60.0;
+    assert_eq!(app.preview_fps(), 60.0, "never above 60");
+    assert!(crate::features::Settings::load().smooth_preview, "remembered");
+    let mut t = 0.0;
+    for _ in 0..5 {
+        t += 0.016;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+    }
+    app.set_smooth_preview(false);
+    assert!(!crate::features::Settings::load().smooth_preview);
+}
+
+/// A 50 pictures/s film: at the project's 25 the preview shows every other picture, with "Fluide"
+/// (50) it shows each one, the same video reader switching rate (needs FFmpeg).
+#[test]
+#[ignore]
+fn smooth_preview_shows_every_picture() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-smooth-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("50ips.mp4");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=50", "-t", "2", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(crate::media::probe(&src).unwrap());
+    let c = p.make_clip(id, MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    let text = TextRenderer::new();
+    let mut store = MediaStore::new(text.clone());
+    // How many times the picture changes during one second played at 50 requests per second.
+    let mut changes = |store: &mut MediaStore, fps: f64| -> usize {
+        store.fps = fps;
+        p.fps = fps;
+        let mut last: Option<Vec<u8>> = None;
+        let mut n = 0;
+        for k in 0..50 {
+            let img = render::render_frame(&p, 0.5 + k as f64 * 0.02 + 0.005, 160, 90, store, &text).into_raw();
+            if last.as_ref().is_some_and(|l| *l != img) {
+                n += 1;
+            }
+            last = Some(img);
+        }
+        n
+    };
+    let slow = changes(&mut store, 25.0);
+    let smooth = changes(&mut store, 50.0);
+    eprintln!("25/s: {slow} changes, 50/s: {smooth} changes");
+    assert!((23..=26).contains(&slow), "25/s: {slow}");
+    assert!(smooth >= 47, "50/s: {smooth}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
