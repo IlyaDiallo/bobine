@@ -60,6 +60,12 @@ fn project_export_sound() {
     println!("RESULT {}", String::from_utf8_lossy(&o.stdout));
 }
 
+/// Tests that save the settings file take turns (they share it).
+fn settings_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn color_media(p: &mut Project, rgb: [u8; 3]) -> u64 {
     p.add_media(Media {
         id: 0,
@@ -329,6 +335,7 @@ fn frame_at(app: &mut crate::app::App, ctx: &eframe::egui::Context, w: f32, h: f
 
 #[test]
 fn survives_tiny_and_restored_window() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     for level in [crate::features::Level::Beginner, crate::features::Level::Expert] {
@@ -386,6 +393,7 @@ fn preview_sound_clock_follows() {
 #[test]
 #[ignore]
 fn import_video_in_background() {
+    let _turn = settings_lock();
     let tools = crate::media::tools().expect("ffmpeg");
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test2"));
     let dir = std::env::temp_dir().join(format!("bobine-import-{}", std::process::id()));
@@ -434,6 +442,7 @@ fn import_video_in_background() {
 /// Clicks the exact middle of a file's "Voir" button, then drags a card onto the timeline.
 #[test]
 fn file_card_buttons_click_in_the_middle_and_cards_drag() {
+    let _turn = settings_lock();
     use eframe::egui;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = egui::Context::default();
@@ -520,6 +529,7 @@ fn deleting_on_one_track_keeps_sound_in_sync() {
 
 #[test]
 fn settings_apply_to_every_selected_clip() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
@@ -551,6 +561,7 @@ fn settings_apply_to_every_selected_clip() {
 
 #[test]
 fn copy_paste_keeps_spacing_and_tracks() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
@@ -661,6 +672,7 @@ fn glaxnimate_animation_draws_and_moves() {
 /// Dragging the files panel edge far right, or the timeline edge far up, must not hide the player.
 #[test]
 fn panels_cannot_swallow_the_player() {
+    let _turn = settings_lock();
     check_panels(1440.0, 854.0, 0);
     check_panels(2560.0, 1440.0, 9);
 }
@@ -736,6 +748,7 @@ fn check_panels(sw: f32, sh: f32, extra_files: usize) {
 #[test]
 #[ignore]
 fn glyph_coverage() {
+    let _turn = settings_lock();
     use eframe::egui;
     let ctx = egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
@@ -794,6 +807,7 @@ fn thumbnail_draws_shapes_text_and_background() {
 /// In the editor, a rectangle dragged close to the left edge snaps exactly onto it.
 #[test]
 fn thumbnail_editor_snaps_to_edges() {
+    let _turn = settings_lock();
     use eframe::egui;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = egui::Context::default();
@@ -903,6 +917,7 @@ fn fonts_and_emojis_draw() {
 /// Importing a zip takes the photos out next to it (and nothing else, never outside), then imports them.
 #[test]
 fn zip_import_takes_photos_out() {
+    let _turn = settings_lock();
     use std::io::Write;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let dir = std::env::temp_dir().join(format!("bobine-zip-{}", std::process::id()));
@@ -948,6 +963,7 @@ fn zip_import_takes_photos_out() {
 /// A computer in light mode (common on Windows) must not turn bold texts black on the dark window.
 #[test]
 fn light_system_theme_keeps_texts_light() {
+    let _turn = settings_lock();
     use eframe::egui;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = egui::Context::default();
@@ -1074,6 +1090,7 @@ fn webm_sound_is_read() {
 /// A new title starts with the settings of the last title changed (no fades if they were removed).
 #[test]
 fn new_title_reuses_last_title_settings() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
@@ -1182,6 +1199,7 @@ fn preview_reads_hd_film_fast_enough() {
 /// The window with the background preview: the picture arrives and follows playback.
 #[test]
 fn window_preview_in_background_follows_playback() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: true, level: None, open: None };
@@ -1275,6 +1293,7 @@ fn voice_pitch_changes_without_speed() {
 /// Recent projects appear as cards at the top of the welcome screen; a click opens the project.
 #[test]
 fn welcome_recent_project_cards_open_projects() {
+    let _turn = settings_lock();
     use eframe::egui;
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let dir = std::env::temp_dir().join("bobine-recent-test");
@@ -1331,6 +1350,7 @@ fn welcome_recent_project_cards_open_projects() {
 /// "Séparer le son": the film's sound moves to a sound track at the same place, heard once.
 #[test]
 fn separate_sound_puts_it_on_a_sound_track() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
@@ -1373,6 +1393,7 @@ fn separate_sound_puts_it_on_a_sound_track() {
 /// cutting the clip keeps it in place; the point is chosen with a click in the player.
 #[test]
 fn progressive_zoom_moves_towards_the_point() {
+    let _turn = settings_lock();
     use crate::model::{zoom_at, ZoomMove};
     use eframe::egui;
     let z = ZoomMove { start: 2.0, end: 4.0, amount: 2.0, target: [0.25, 0.25], back: None };
@@ -1468,6 +1489,7 @@ fn progressive_zoom_moves_towards_the_point() {
 /// make room as it moves), or use « Mettre avant le clip précédent ». A title on top follows its clip.
 #[test]
 fn clips_change_order_on_the_magnetic_track() {
+    let _turn = settings_lock();
     use eframe::egui;
     let (mut p, ids) = three_clips();
     p.clip_mut(ids[1]).unwrap().src_out = 2.0; // second clip 2 s long
@@ -1546,6 +1568,7 @@ fn settings_are_kept_on_windows_too() {
 /// the Débutant level (the tool is switched on), and the player waits for the point.
 #[test]
 fn zoom_added_from_the_timeline_menu() {
+    let _turn = settings_lock();
     std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
     let ctx = eframe::egui::Context::default();
     let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
@@ -1605,6 +1628,7 @@ fn shake_filter_moves_the_picture() {
 /// separated sound of the same film cut the same way.
 #[test]
 fn silences_are_found_and_cut() {
+    let _turn = settings_lock();
     use crate::silence::{quiet_parts, SilenceSettings};
     // 10 s of sound: speech, 2 s of silence at 3 s, speech, 0.4 s pause at 7 s, speech.
     let mut peaks = vec![150u8; 1000];
@@ -1666,6 +1690,7 @@ fn silences_are_found_and_cut() {
 /// « Sous-titres » track, at the right moments (a clip starting later in the film too).
 #[test]
 fn speech_becomes_subtitles() {
+    let _turn = settings_lock();
     use crate::transcribe::{parse, wrap};
     let json = r#"{"transcription":[
         {"offsets":{"from":0,"to":2500},"text":" Bonjour à tous et bienvenue dans cette vidéo de vacances au bord de la mer."},
