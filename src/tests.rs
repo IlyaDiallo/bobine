@@ -2168,3 +2168,47 @@ fn many_clips_export_short_command() {
     assert!(left.is_empty(), "temporary files removed");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// "Son seulement": an MP3 or WAV file as long as the film, with no picture (needs FFmpeg).
+#[test]
+#[ignore]
+fn sound_only_export() {
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-sound-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("film.mp4");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=25", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let mut p = Project::new(Format::Landscape);
+    let id = p.add_media(crate::media::probe(&src).unwrap());
+    let c = p.make_clip(id, MAIN_TRACK, 0.0).unwrap();
+    p.insert_clip(c);
+    // A silent picture after the sound: the file must still last the whole film.
+    let still = color_media(&mut p, [200, 30, 30]);
+    let mut c = p.make_clip(still, MAIN_TRACK, 2.0).unwrap();
+    c.src_out = 1.0;
+    p.insert_clip(c);
+    let end = p.duration();
+    assert!((end - 3.0).abs() < 0.1, "{end}");
+    for codec in [Codec::Mp3, Codec::Wav] {
+        let out = dir.join(format!("son.{}", codec.extension()));
+        let s = ExportSettings { path: out.to_string_lossy().into_owned(), width: 160, height: 90, fps: 25.0, codec, crf: 30, audio_kbps: 192, start: 0.0, end };
+        let job = export::start(p.clone(), MediaStore::new(TextRenderer::new()), s, eframe::egui::Context::default());
+        while job.status() == export::JobStatus::Running {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if let export::JobStatus::Failed(e) = job.status() {
+            panic!("{codec:?}: {e}");
+        }
+        let o = std::process::Command::new(&tools.ffprobe).args(["-v", "error", "-show_entries", "stream=codec_type,codec_name:format=duration", "-of", "compact"]).arg(&out).output().unwrap();
+        let info = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(info.contains("codec_type=audio") && !info.contains("codec_type=video"), "{codec:?}: {info}");
+        let back = crate::media::probe(&out).unwrap();
+        assert!((back.duration - end).abs() < 0.15, "{codec:?}: {} s", back.duration);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

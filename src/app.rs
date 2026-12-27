@@ -2698,7 +2698,12 @@ impl App {
         }
         self.preview.clone()
     }
+}
 
+/// The export choice "Son seulement".
+pub const SOUND_ONLY: usize = 4;
+
+impl App {
     pub fn open_export(&mut self) {
         if self.p.clips.is_empty() {
             self.toast("⬆ Placez d'abord au moins un fichier sur la frise.", ToastKind::Info);
@@ -2711,6 +2716,21 @@ impl App {
 
     pub fn apply_purpose(&mut self, i: usize) {
         self.export.purpose = i;
+        if i == SOUND_ONLY {
+            if media::tools().is_some() {
+                if !self.export.settings.codec.audio_only() {
+                    self.export.settings.codec = Codec::Mp3;
+                }
+                self.export.settings.audio_kbps = self.export.settings.audio_kbps.max(192);
+                self.fix_export_extension();
+                return;
+            }
+            self.export.purpose = 0;
+            return self.apply_purpose(0);
+        }
+        if self.export.settings.codec.audio_only() {
+            self.export.settings.codec = Codec::H264;
+        }
         let (maxdim, crf) = match i {
             0 => (1920, 20),
             1 => (1280, 26),

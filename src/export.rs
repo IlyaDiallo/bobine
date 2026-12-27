@@ -15,6 +15,9 @@ pub enum Codec {
     H265,
     Vp9,
     PngSequence,
+    /// Sound only.
+    Mp3,
+    Wav,
 }
 
 impl Codec {
@@ -24,6 +27,8 @@ impl Codec {
             Codec::H265 => "MP4 – H.265 (fichier plus léger)",
             Codec::Vp9 => "WebM – VP9 (pour le web)",
             Codec::PngSequence => "Suite d'images PNG (sans FFmpeg)",
+            Codec::Mp3 => "MP3 – son seulement",
+            Codec::Wav => "WAV – son seulement, sans perte",
         }
     }
     pub fn extension(self) -> &'static str {
@@ -31,8 +36,15 @@ impl Codec {
             Codec::H264 | Codec::H265 => "mp4",
             Codec::Vp9 => "webm",
             Codec::PngSequence => "",
+            Codec::Mp3 => "mp3",
+            Codec::Wav => "wav",
         }
     }
+    /// Only the sound, no picture.
+    pub fn audio_only(self) -> bool {
+        matches!(self, Codec::Mp3 | Codec::Wav)
+    }
+    pub const ALL: [Codec; 6] = [Codec::H264, Codec::H265, Codec::Vp9, Codec::Mp3, Codec::Wav, Codec::PngSequence];
 }
 
 #[derive(Clone)]
@@ -118,6 +130,9 @@ fn run(p: &Project, mut store: MediaStore, s: &ExportSettings, progress: &Mutex<
         return Ok(());
     }
     let tools = media::tools().ok_or("FFmpeg n'est pas installé")?;
+    if s.codec.audio_only() {
+        return run_sound(p, s, &tools.ffmpeg, progress, cancel);
+    }
     // Audio: every clip with sound, placed at its time (mixed in groups first when there are many).
     let mut temps = Vec::new();
     let parts = match crate::mix::premix(crate::mix::parts(p, s.start, s.end), &mut temps, cancel) {
@@ -171,6 +186,65 @@ fn run(p: &Project, mut store: MediaStore, s: &ExportSettings, progress: &Mutex<
         Ok(())
     } else {
         let msg = String::from_utf8_lossy(&out.stderr);
+        Err(render::shorten(msg.lines().last().unwrap_or("échec de FFmpeg"), 160))
+    }
+}
+
+/// Export the project's sound alone (MP3 or WAV), as long as the chosen range.
+fn run_sound(p: &Project, s: &ExportSettings, ffmpeg: &str, progress: &Mutex<f32>, cancel: &AtomicBool) -> Result<(), String> {
+    let mut temps = Vec::new();
+    let parts = match crate::mix::premix(crate::mix::parts(p, s.start, s.end), &mut temps, cancel) {
+        Ok(parts) => parts,
+        Err(_) if cancel.load(Ordering::Relaxed) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if parts.is_empty() {
+        return Err("ce projet n'a pas de son à exporter".into());
+    }
+    let len = s.end - s.start;
+    // Silence after the last sound, so the file lasts as long as the film.
+    let g = crate::mix::graph_padded(&parts, 0);
+    let mut cmd = crate::media::command(ffmpeg);
+    cmd.args(["-y", "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1"]).args(&g.args);
+    match s.codec {
+        Codec::Wav => cmd.args(["-c:a", "pcm_s16le"]),
+        _ => cmd.args(["-c:a", "libmp3lame", "-b:a", &format!("{}k", s.audio_kbps)]),
+    };
+    cmd.args(["-ac", "2", "-ar", "48000", "-t", &format!("{len:.3}")]).arg(&s.path);
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("FFmpeg n'a pas démarré : {e}"))?;
+    let mut err = child.stderr.take();
+    let err_text = std::thread::spawn(move || {
+        let mut t = String::new();
+        if let Some(e) = err.as_mut() {
+            let _ = std::io::Read::read_to_string(e, &mut t);
+        }
+        t
+    });
+    if let Some(out) = child.stdout.take() {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&s.path);
+                return Ok(());
+            }
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+                *progress.lock().unwrap() = ((us / 1e6) / len).clamp(0.0, 1.0) as f32;
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let msg = err_text.join().unwrap_or_default();
+    if status.success() {
+        *progress.lock().unwrap() = 1.0;
+        Ok(())
+    } else {
         Err(render::shorten(msg.lines().last().unwrap_or("échec de FFmpeg"), 160))
     }
 }

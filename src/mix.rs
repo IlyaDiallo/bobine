@@ -127,6 +127,11 @@ pub fn mix_filter(labels: &[String]) -> String {
 
 /// The graph's text alone (inputs numbered from `first`).
 pub fn graph_text(parts: &[Part], first: usize) -> String {
+    graph_text_with(parts, first, false)
+}
+
+/// Same, with endless silence after the sounds when `pad` (the output must then be cut with -t).
+fn graph_text_with(parts: &[Part], first: usize, pad: bool) -> String {
     let mut filters = Vec::new();
     let mut labels = Vec::new();
     for (i, part) in parts.iter().enumerate() {
@@ -134,7 +139,11 @@ pub fn graph_text(parts: &[Part], first: usize) -> String {
         filters.push(format!("[{n}:a]{}[a{n}]", part.chain));
         labels.push(format!("[a{n}]"));
     }
-    filters.push(mix_filter(&labels));
+    let mut mix = mix_filter(&labels);
+    if pad {
+        mix = mix.replace("[aout]", ",apad[aout]");
+    }
+    filters.push(mix);
     filters.join(";")
 }
 
@@ -155,8 +164,17 @@ pub fn input_args(parts: &[Part]) -> Vec<String> {
 
 /// Inputs, filter graph and "-map [aout]" for these parts (inputs numbered from `first`).
 pub fn graph(parts: &[Part], first: usize) -> Graph {
+    graph_with(parts, first, false)
+}
+
+/// Same, with silence after the last sound (to be cut with -t).
+pub fn graph_padded(parts: &[Part], first: usize) -> Graph {
+    graph_with(parts, first, true)
+}
+
+fn graph_with(parts: &[Part], first: usize, pad: bool) -> Graph {
     let mut args = input_args(parts);
-    let text = graph_text(parts, first);
+    let text = graph_text_with(parts, first, pad);
     let mut file = None;
     if text.len() <= INLINE_GRAPH {
         args.extend(["-filter_complex".into(), text]);

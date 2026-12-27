@@ -167,12 +167,16 @@ impl App {
             ("🌐", "Partage rapide", "Fichier léger, 720p"),
             ("📱", "Réseaux sociaux", "1080 px, format du projet"),
             ("⭐", "Qualité maximale", "Pleine résolution"),
+            ("🎵", "Son seulement", "Fichier MP3, sans l'image"),
         ];
         egui::Grid::new("purpose").num_columns(2).spacing(vec2(8.0, 8.0)).show(ui, |ui| {
             for (i, (icon, t, d)) in purposes.iter().enumerate() {
                 let on = self.export.purpose == i;
                 let b = egui::Button::new(RichText::new(format!("{icon}  {t}\n{d}")).color(if on { Color32::WHITE } else { TEXT })).selected(on).min_size(vec2(255.0, 46.0));
-                if ui.add(b).clicked() {
+                let sound = i == crate::app::SOUND_ONLY;
+                let r = ui.add_enabled(ff || !sound, b);
+                let r = if sound { r.on_hover_text("Le son du montage seul (musique, voix…), dans un fichier MP3 lisible partout.").on_disabled_hover_text("Installez d'abord FFmpeg.") } else { r };
+                if r.clicked() {
                     self.apply_purpose(i);
                 }
                 if i % 2 == 1 {
@@ -196,7 +200,8 @@ impl App {
                     dlg.set_title("Dossier où créer les images").pick_folder().map(|d| d.join(if file.is_empty() { "images".to_string() } else { file.clone() }))
                 } else {
                     let ext = self.export.settings.codec.extension();
-                    dlg.set_title("Enregistrer la vidéo").set_file_name(&file).add_filter("Vidéo", &[ext]).save_file()
+                    let (title, kind) = if self.export.settings.codec.audio_only() { ("Enregistrer le son", "Son") } else { ("Enregistrer la vidéo", "Vidéo") };
+                    dlg.set_title(title).set_file_name(&file).add_filter(kind, &[ext]).save_file()
                 };
                 if let Some(p) = picked {
                     self.export.settings.path = p.to_string_lossy().into_owned();
@@ -216,37 +221,41 @@ impl App {
                 egui::Grid::new("adv").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
                     ui.label("Format");
                     egui::ComboBox::from_id_salt("codec").selected_text(codec.label()).width(300.0).show_ui(ui, |ui| {
-                        for k in [Codec::H264, Codec::H265, Codec::Vp9, Codec::PngSequence] {
+                        for k in Codec::ALL {
                             ui.add_enabled_ui(ff || k == Codec::PngSequence, |ui| {
                                 ui.selectable_value(&mut codec, k, k.label());
                             });
                         }
                     });
                     ui.end_row();
-                    ui.label("Résolution");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut st.width).range(16..=7680));
-                        ui.label("×");
-                        ui.add(egui::DragValue::new(&mut st.height).range(16..=4320));
-                    });
-                    ui.end_row();
-                    ui.label("Images / s");
-                    egui::ComboBox::from_id_salt("efps").selected_text(format!("{}", st.fps)).show_ui(ui, |ui| {
-                        for v in [24.0, 25.0, 30.0, 50.0, 60.0] {
-                            ui.selectable_value(&mut st.fps, v, format!("{v}"));
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Qualité (CRF)");
-                    ui.add(egui::Slider::new(&mut st.crf, 0..=40).text("plus petit = meilleur"));
-                    ui.end_row();
-                    ui.label("Son");
-                    egui::ComboBox::from_id_salt("abr").selected_text(format!("{} kb/s", st.audio_kbps)).show_ui(ui, |ui| {
-                        for v in [96, 128, 192, 256, 320] {
-                            ui.selectable_value(&mut st.audio_kbps, v, format!("{v} kb/s"));
-                        }
-                    });
-                    ui.end_row();
+                    if !codec.audio_only() {
+                        ui.label("Résolution");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut st.width).range(16..=7680));
+                            ui.label("×");
+                            ui.add(egui::DragValue::new(&mut st.height).range(16..=4320));
+                        });
+                        ui.end_row();
+                        ui.label("Images / s");
+                        egui::ComboBox::from_id_salt("efps").selected_text(format!("{}", st.fps)).show_ui(ui, |ui| {
+                            for v in [24.0, 25.0, 30.0, 50.0, 60.0] {
+                                ui.selectable_value(&mut st.fps, v, format!("{v}"));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Qualité (CRF)");
+                        ui.add(egui::Slider::new(&mut st.crf, 0..=40).text("plus petit = meilleur"));
+                        ui.end_row();
+                    }
+                    if codec != Codec::Wav && codec != Codec::PngSequence {
+                        ui.label("Son");
+                        egui::ComboBox::from_id_salt("abr").selected_text(format!("{} kb/s", st.audio_kbps)).show_ui(ui, |ui| {
+                            for v in [96, 128, 192, 256, 320] {
+                                ui.selectable_value(&mut st.audio_kbps, v, format!("{v} kb/s"));
+                            }
+                        });
+                        ui.end_row();
+                    }
                     ui.label("Plage");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut whole, true, "Tout");
@@ -268,7 +277,12 @@ impl App {
         }
         let st = &self.export.settings;
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("{} × {} · {} images/s · durée {} · {}", st.width, st.height, st.fps, fmt_time(self.p.duration()), st.codec.label())).small().color(WEAK));
+        let summary = if st.codec.audio_only() {
+            format!("Son seulement · {} kb/s · durée {} · {}", st.audio_kbps, fmt_time(self.p.duration()), st.codec.label())
+        } else {
+            format!("{} × {} · {} images/s · durée {} · {}", st.width, st.height, st.fps, fmt_time(self.p.duration()), st.codec.label())
+        };
+        ui.label(RichText::new(summary).small().color(WEAK));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.add(accent_button("⬆ Lancer l'export", 15.5).min_size(vec2(180.0, 36.0))).clicked() {
