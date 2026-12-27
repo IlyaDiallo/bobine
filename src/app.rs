@@ -143,6 +143,8 @@ pub struct App {
 
     pub store: MediaStore,
     pub thumbs: HashMap<u64, TextureHandle>,
+    /// Pictures of the video clips on the timeline, each at its own moment.
+    pub film: crate::filmstrip::Filmstrip,
     /// Sound peaks of each media (see media::waveform), drawn in the clips of sound tracks.
     pub waves: HashMap<u64, Arc<Vec<u8>>>,
     pub wave_tried: HashSet<u64>,
@@ -294,6 +296,7 @@ impl App {
             ctx_track: None,
             store: MediaStore::new(text.clone()),
             thumbs: HashMap::new(),
+            film: Default::default(),
             waves: HashMap::new(),
             wave_tried: HashSet::new(),
             thumb_tried: HashSet::new(),
@@ -3011,6 +3014,7 @@ impl App {
             }
         }
         self.advance_playback(&ctx);
+        self.film.poll(&ctx);
         self.poll_jobs();
         self.poll_ffmpeg_install();
         self.poll_update();

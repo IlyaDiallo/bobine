@@ -2319,3 +2319,57 @@ fn compact_interface_follows_level_and_choice() {
         assert!(card.width() < 330.0, "left panel kept its size ({} px)", card.width());
     }
 }
+
+/// Filmstrip grid: powers of two, at least 1/25 s, snapping to the nearest grid time.
+#[test]
+fn filmstrip_grid() {
+    use crate::filmstrip::{grid, snap};
+    assert_eq!(grid(1.0), 1.0);
+    assert_eq!(grid(3.1), 4.0);
+    assert_eq!(grid(0.001), 0.04);
+    assert_eq!(snap(5.3, 2.0), 6.0);
+    assert_eq!(snap(-1.0, 2.0), 0.0);
+}
+
+/// The timeline shows a long video at several moments, not one repeated picture (needs FFmpeg).
+#[test]
+#[ignore]
+fn filmstrip_shows_the_film_along_the_clip() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let tools = crate::media::tools().expect("ffmpeg");
+    let dir = std::env::temp_dir().join(format!("bobine-strip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("film.mp4");
+    assert!(std::process::Command::new(&tools.ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "60", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let id = app.p.add_media(crate::media::probe(&src).unwrap());
+    let c = app.p.make_clip(id, MAIN_TRACK, 0.0).unwrap();
+    app.p.insert_clip(c);
+    app.rev += 1;
+    let mut t = 0.0;
+    let start = std::time::Instant::now();
+    frame_at(&mut app, &ctx, 1440.0, 880.0, 0.0);
+    app.fit_all(1200.0);
+    while app.film.count(id) < 8 && start.elapsed().as_secs() < 30 {
+        t += 0.05;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let n = app.film.count(id);
+    eprintln!("{n} pictures in {:.1} s", start.elapsed().as_secs_f32());
+    assert!(n >= 8, "only {n} different pictures along the clip");
+    if let Ok(keep) = std::env::var("BOBINE_KEEP") {
+        std::fs::write(keep, serde_json::to_string(&app.p).unwrap()).unwrap();
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

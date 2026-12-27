@@ -573,6 +573,29 @@ pub fn thumbnail_of(m: &Media, text: &TextRenderer) -> Option<RgbaImage> {
     }
 }
 
+/// One picture of a video at `t` seconds, `w`×`h` (black bars keep its shape), for the timeline.
+pub fn frame_image(path: &str, t: f64, w: u32, h: u32) -> Option<RgbaImage> {
+    let tools = tools()?;
+    let vf = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black");
+    let mut child = command(&tools.ffmpeg)
+        .args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", t.max(0.0)), "-i", path, "-an", "-sn", "-vf", &vf])
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    let ok = child.stdout.take().map(|mut o| o.read_exact(&mut buf).is_ok()).unwrap_or(false);
+    let _ = child.kill();
+    let _ = child.wait();
+    if ok {
+        RgbaImage::from_raw(w, h, buf)
+    } else {
+        None
+    }
+}
+
 /// Peaks of a file's sound, one value (0..255) per 1/100 s, for drawing its waveform.
 pub const WAVE_RATE: f64 = 100.0;
 

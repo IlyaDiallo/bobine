@@ -553,6 +553,7 @@ impl App {
         let more = self.sel_more.clone();
         let mut want_waves: Vec<u64> = Vec::new();
         let show_kf = self.on(Feature::Keyframes);
+        let has_ffmpeg = crate::media::tools().is_some();
         for c in &self.p.clips {
             let Some(r) = row_of(c.track) else { continue };
             let Some(m) = self.p.media(c.media) else { continue };
@@ -564,20 +565,31 @@ impl App {
             let base = clip_color(m.kind, m.color);
             let clip_p = pc.with_clip_rect(cr.intersect(pc.clip_rect()));
             pc.rect_filled(cr, 5.0, base.gamma_multiply(0.75));
-            // Filmstrip of thumbnails.
-            if let Some(tex) = self.thumbs.get(&m.id) {
-                if matches!(m.kind, MediaKind::Video | MediaKind::Image | MediaKind::TestPattern | MediaKind::Animation) && cr.height() > 30.0 {
-                    let th = cr.height() - 18.0;
-                    let tw = th * 16.0 / 9.0;
-                    let mut x = cr.left();
-                    let first = ((x0 - cr.left()) / tw).floor().max(0.0);
-                    x += first * tw;
-                    let mut n = 0;
-                    while x < cr.right().min(rect.right()) && n < 200 {
-                        clip_p.image(tex.id(), Rect::from_min_size(pos2(x, cr.top() + 18.0), vec2(tw, th)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(200));
-                        x += tw;
-                        n += 1;
+            // Filmstrip: a video shows, in each tile, the film at that moment; other pictures repeat.
+            let thumb = self.thumbs.get(&m.id).cloned();
+            let strip_path = m.path.clone().filter(|_| m.kind == MediaKind::Video && has_ffmpeg);
+            if (thumb.is_some() || strip_path.is_some()) && matches!(m.kind, MediaKind::Video | MediaKind::Image | MediaKind::TestPattern | MediaKind::Animation) && cr.height() > 30.0 {
+                let th = cr.height() - 18.0;
+                let tw = th * 16.0 / 9.0;
+                // Seconds of film per tile, and the grid of times they are read at.
+                let per_tile = tw as f64 / pps as f64 * c.speed.abs().max(1e-3);
+                let grid = crate::filmstrip::grid(per_tile);
+                let mut x = cr.left();
+                let first = ((x0 - cr.left()) / tw).floor().max(0.0);
+                x += first * tw;
+                let mut n = 0;
+                while x < cr.right().min(rect.right()) && n < 200 {
+                    let mut tex = None;
+                    if let Some(path) = &strip_path {
+                        let mid = ((x + tw * 0.5 - cr.left()) as f64 / pps as f64).min(c.duration());
+                        let src_t = (c.src_in + mid * c.speed).clamp(0.0, (m.duration - 0.05).max(0.0));
+                        tex = self.film.picture(m.id, path, crate::filmstrip::snap(src_t, grid));
                     }
+                    if let Some(tex) = tex.or_else(|| thumb.clone()) {
+                        clip_p.image(tex.id(), Rect::from_min_size(pos2(x, cr.top() + 18.0), vec2(tw, th)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(200));
+                    }
+                    x += tw;
+                    n += 1;
                 }
             }
             // Label band.

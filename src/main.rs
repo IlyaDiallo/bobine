@@ -10,6 +10,7 @@ mod icon;
 mod features;
 mod gather;
 mod ffmpeg_install;
+mod filmstrip;
 mod mix;
 mod mlt;
 mod media;
