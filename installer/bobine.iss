@@ -39,6 +39,7 @@ Name: "desktopicon"; Description: "Créer une icône sur le bureau"; GroupDescri
 [Files]
 Source: "..\target\release\bobine.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\assets\fonts\*.txt"; DestDir: "{app}\licences"; Flags: ignoreversion
 Source: "..\assets\emoji\LICENSE-GRAPHICS.txt"; DestDir: "{app}\licences"; DestName: "twemoji-LICENSE-GRAPHICS.txt"; Flags: ignoreversion
 

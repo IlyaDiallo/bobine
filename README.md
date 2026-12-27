@@ -60,6 +60,13 @@ cargo build --release
 
 Le programme se trouve ensuite dans `target/release/`.
 
+## Licence
+
+Bobine est un logiciel libre, distribué sous la licence GNU GPL version 3 ou ultérieure
+(texte complet dans le fichier `LICENSE`). Vous pouvez l'utiliser, l'étudier, le modifier et le
+redistribuer ; toute version modifiée redistribuée doit l'être sous la même licence, avec son code source.
+Les éléments repris d'autres projets gardent leur propre licence (voir « Crédits »).
+
 ## Crédits
 
 - Polices Anton, Bebas Neue, Bangers et Lobster : licence SIL Open Font License 1.1 ;

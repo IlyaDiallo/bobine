@@ -4,6 +4,7 @@ version = "0.6.0"
 edition = "2021"
 
 description = "Montage vidéo simple à prendre en main"
+license = "GPL-3.0-or-later"
 
 [package.metadata.deb]
 name = "bobine"
@@ -22,6 +23,7 @@ assets = [
     ["assets/icon/bobine-256.png", "usr/share/icons/hicolor/256x256/apps/bobine.png", "644"],
     ["assets/icon/bobine-512.png", "usr/share/icons/hicolor/512x512/apps/bobine.png", "644"],
     ["README.md", "usr/share/doc/bobine/README.md", "644"],
+    ["LICENSE", "usr/share/doc/bobine/LICENSE", "644"],
     ["assets/fonts/*.txt", "usr/share/doc/bobine/licences/", "644"],
     ["assets/emoji/LICENSE-GRAPHICS.txt", "usr/share/doc/bobine/licences/twemoji-LICENSE-GRAPHICS.txt", "644"],
 ]
