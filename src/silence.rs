@@ -134,4 +134,91 @@ impl Project {
         let after: f64 = start - c.start;
         before - after
     }
+
+    /// Remove the stretch of film time `a`..`b` from every track that is not locked: clips are
+    /// shortened or split, and everything after moves back by `b - a`, so all tracks stay in
+    /// step. Markers after it move too.
+    pub fn ripple_cut_range(&mut self, a: f64, b: f64) {
+        let d = b - a;
+        if d <= 1e-6 {
+            return;
+        }
+        let eps = 1e-6;
+        let locked: Vec<bool> = self.tracks.iter().map(|t| t.locked).collect();
+        let shift_keys = |c: &mut Clip, by: f64| {
+            for f in &mut c.filters {
+                for k in &mut f.keyframes {
+                    k.0 = (k.0 - by).max(0.0);
+                }
+            }
+        };
+        let old = std::mem::take(&mut self.clips);
+        let mut out = Vec::with_capacity(old.len() + 4);
+        for mut c in old {
+            if locked.get(c.track).copied().unwrap_or(false) {
+                out.push(c);
+                continue;
+            }
+            let (s, e) = (c.start, c.end());
+            if e <= a + eps {
+                out.push(c);
+            } else if s >= b - eps {
+                c.start = s - d;
+                out.push(c);
+            } else if s >= a - eps && e <= b + eps {
+                // Entirely in the stretch removed.
+            } else if s < a && e > b {
+                let mut right = c.clone();
+                right.id = self.new_id();
+                right.src_in = c.src_in + (b - s) * c.speed;
+                right.start = a;
+                right.transition_len = 0.0;
+                right.fade_in = 0.0;
+                shift_keys(&mut right, b - s);
+                c.src_out = c.src_in + (a - s) * c.speed;
+                c.fade_out = 0.0;
+                out.push(c);
+                out.push(right);
+            } else if s < a {
+                c.src_out = c.src_in + (a - s) * c.speed;
+                c.fade_out = c.fade_out.min(c.duration() * 0.5);
+                out.push(c);
+            } else {
+                c.src_in += (b - s) * c.speed;
+                c.start = a;
+                c.transition_len = 0.0;
+                c.fade_in = c.fade_in.min(c.duration() * 0.5);
+                shift_keys(&mut c, b - s);
+                out.push(c);
+            }
+        }
+        self.clips = out;
+        for m in &mut self.markers {
+            if m.time >= b {
+                m.time -= d;
+            } else if m.time > a {
+                m.time = a;
+            }
+        }
+        self.pack();
+    }
+
+    /// Cut a clip's quiet passages (seconds of its file) out of the whole film, on every track.
+    pub fn cut_parts_everywhere(&mut self, clip_id: u64, parts: &[(f64, f64)]) -> f64 {
+        let Some(c) = self.clip(clip_id).cloned() else { return 0.0 };
+        let mut spans: Vec<(f64, f64)> = parts
+            .iter()
+            .map(|&(x, y)| (x.max(c.src_in), y.min(c.src_out)))
+            .filter(|(x, y)| y > x)
+            .map(|(x, y)| (c.start + (x - c.src_in) / c.speed, c.start + (y - c.src_in) / c.speed))
+            .collect();
+        spans.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut removed = 0.0;
+        // From the last to the first, so the earlier times stay valid.
+        for (a, b) in spans.into_iter().rev() {
+            self.ripple_cut_range(a, b);
+            removed += b - a;
+        }
+        removed
+    }
 }

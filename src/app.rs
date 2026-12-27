@@ -1304,11 +1304,12 @@ impl App {
         let end = self.p.clip(clip_id).map(|c| c.end()).unwrap_or(0.0);
         let track = self.p.clip(clip_id).map(|c| c.track).unwrap_or(MAIN_TRACK);
         self.checkpoint("Couper les blancs");
-        let removed = self.p.cut_out_parts(clip_id, &parts);
+        let everywhere = self.s.all_tracks;
+        let removed = if everywhere { self.p.cut_parts_everywhere(clip_id, &parts) } else { self.p.cut_out_parts(clip_id, &parts) };
         self.silence_preview = None;
         self.rev += 1;
-        let later_elsewhere = self.p.is_magnetic(track) && self.p.clips.iter().any(|o| o.track != track && o.end() > end - removed + 0.01 && o.start >= end - 0.01);
-        let mut msg = format!("✂ {} blanc{} coupé{} : {} en moins.", parts.len(), if parts.len() > 1 { "s" } else { "" }, if parts.len() > 1 { "s" } else { "" }, crate::model::fmt_time(removed));
+        let later_elsewhere = !everywhere && self.p.is_magnetic(track) && self.p.clips.iter().any(|o| o.track != track && o.end() > end - removed + 0.01 && o.start >= end - 0.01);
+        let mut msg = format!("✂ {} blanc{} coupé{}{} : {} en moins.", parts.len(), if parts.len() > 1 { "s" } else { "" }, if parts.len() > 1 { "s" } else { "" }, if everywhere { " sur toutes les pistes" } else { "" }, crate::model::fmt_time(removed));
         if later_elsewhere {
             msg += "\nLa suite du montage a avancé : vérifiez les titres et les sons placés après ce clip.";
         }

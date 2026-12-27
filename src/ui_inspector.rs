@@ -306,6 +306,15 @@ impl App {
                             ui.end_row();
                         });
                         self.silence = st;
+                        let mut all = self.s.all_tracks;
+                        if ui
+                            .checkbox(&mut all, "🔗 Couper aussi les autres pistes au même moment")
+                            .on_hover_text("Les mêmes passages sont retirés de toutes les pistes (vidéo, titres, sons), pour que tout reste calé. C'est le même réglage que « Toutes les pistes » de la frise.")
+                            .changed()
+                        {
+                            self.s.all_tracks = all;
+                            self.s.save();
+                        }
                         let parts = self.silence_parts(id).unwrap_or_default();
                         let total: f64 = parts.iter().map(|(a, b)| (b - a) / c.speed).sum();
                         if parts.is_empty() {

@@ -1875,3 +1875,63 @@ fn project_files_are_gathered_and_found_again() {
     assert_eq!(std::path::Path::new(&m(&app, inside).path.unwrap()), moved.join("dedans.png"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// « Couper les blancs » on a voice recorded apart (sound track): with « Toutes les pistes »,
+/// the film and the titles lose the same moments and everything stays in step; without it, only
+/// the voice is cut.
+#[test]
+fn silences_cut_on_every_track() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let build = || {
+        let mut p = Project::new(Format::Landscape);
+        let film = p.add_media(Media { id: 0, name: "film".into(), path: Some("/tmp/film.mp4".into()), kind: MediaKind::Video, duration: 20.0, duration_known: true, width: 640, height: 360, has_audio: true, color: [0; 4] });
+        let voice = p.add_media(Media { id: 0, name: "voix".into(), path: Some("/tmp/voix.wav".into()), kind: MediaKind::Audio, duration: 10.0, duration_known: true, width: 0, height: 0, has_audio: true, color: [0; 4] });
+        let title = p.add_media(Media { id: 0, name: "Titre".into(), path: None, kind: MediaKind::Title, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0; 4] });
+        let f = p.make_clip(film, MAIN_TRACK, 0.0).unwrap();
+        let fid = p.insert_clip(f);
+        let son = p.tracks.iter().position(|t| t.kind == TrackKind::Audio).unwrap();
+        let v = p.make_clip(voice, son, 0.0).unwrap();
+        let vid = p.insert_clip(v);
+        let mut t = p.make_clip(title, 1, 2.0).unwrap();
+        t.src_out = 4.0; // 2 s – 6 s, across the silence
+        let tid = p.insert_clip(t);
+        p.markers.push(Marker { time: 12.0, label: "fin".into() });
+        (p, fid, vid, tid, voice, son)
+    };
+    // Silence from 3 s to 5 s in the voice.
+    let mut peaks = vec![150u8; 1000];
+    for v in &mut peaks[300..500] {
+        *v = 1;
+    }
+    for all in [true, false] {
+        let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Intermediate), open: None };
+        let mut app = crate::app::App::with_context(&ctx, opts);
+        app.recovery = None;
+        let (p, fid, vid, tid, voice, son) = build();
+        app.p = p;
+        app.s.all_tracks = all;
+        app.waves.insert(voice, std::sync::Arc::new(peaks.clone()));
+        app.silence_preview = Some(vid);
+        app.cut_silences(vid);
+        let gone = 1.7; // 3.15 s – 4.85 s (margins kept)
+        let voices: Vec<_> = app.p.clips.iter().filter(|c| c.track == son).cloned().collect();
+        assert_eq!(voices.len(), 2);
+        let films: Vec<_> = app.p.clips.iter().filter(|c| c.track == MAIN_TRACK).cloned().collect();
+        if all {
+            assert_eq!(films.len(), 2, "the film loses the same moment");
+            assert!((app.p.duration() - (20.0 - gone)).abs() < 0.01, "{}", app.p.duration());
+            let second = films.iter().find(|c| c.id != fid).unwrap();
+            let voice2 = voices.iter().find(|c| c.id != vid).unwrap();
+            assert!((second.start - voice2.start).abs() < 1e-6 && (second.src_in - 4.85).abs() < 1e-6 && (voice2.src_in - 4.85).abs() < 1e-6, "picture and voice in step");
+            let titles: Vec<_> = app.p.clips.iter().filter(|c| c.track == 1).collect();
+            assert_eq!(titles.len(), 2, "the title across the silence is split");
+            assert!((titles.iter().map(|c| c.duration()).sum::<f64>() - (4.0 - gone)).abs() < 1e-6);
+            assert!((app.p.markers[0].time - (12.0 - gone)).abs() < 1e-6, "markers follow");
+        } else {
+            assert_eq!(films.len(), 1, "only the voice is cut");
+            assert_eq!(app.p.clip(tid).unwrap().duration(), 4.0);
+        }
+    }
+}
