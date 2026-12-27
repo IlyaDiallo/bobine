@@ -85,7 +85,16 @@ impl App {
 
     pub fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("🎬 Bobine").size(21.0).strong().color(ACCENT));
+            // The icon alone: the name shows on hover.
+            let logo = self
+                .logo
+                .get_or_insert_with(|| {
+                    let img = crate::icon::draw(64);
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                    ui.ctx().load_texture("logo", ci, egui::TextureOptions::LINEAR)
+                })
+                .clone();
+            ui.add(egui::Image::new(&logo).fit_to_exact_size(vec2(28.0, 28.0))).on_hover_text(format!("Bobine {}", env!("CARGO_PKG_VERSION")));
             let name = format!("{}{}", self.p.name, if self.dirty { " •" } else { "" });
             ui.label(RichText::new(name).color(WEAK)).on_hover_text(match &self.path {
                 Some(p) => format!("{}{}", p.display(), if self.dirty { "\n• modifications non enregistrées" } else { "" }),

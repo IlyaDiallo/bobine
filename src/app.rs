@@ -145,6 +145,8 @@ pub struct App {
     pub thumbs: HashMap<u64, TextureHandle>,
     /// Pictures of the video clips on the timeline, each at its own moment.
     pub film: crate::filmstrip::Filmstrip,
+    /// The application's icon, shown at the top left instead of its name.
+    pub logo: Option<TextureHandle>,
     /// Sound peaks of each media (see media::waveform), drawn in the clips of sound tracks.
     pub waves: HashMap<u64, Arc<Vec<u8>>>,
     pub wave_tried: HashSet<u64>,
@@ -297,6 +299,7 @@ impl App {
             store: MediaStore::new(text.clone()),
             thumbs: HashMap::new(),
             film: Default::default(),
+            logo: None,
             waves: HashMap::new(),
             wave_tried: HashSet::new(),
             thumb_tried: HashSet::new(),
