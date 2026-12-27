@@ -367,6 +367,7 @@ impl App {
                         ("M", "Marqueur (niveau Intermédiaire)"),
                         (", / .", "Image précédente / suivante (Expert)"),
                         ("I / O", "Début / fin d'extrait (aperçu Extrait)"),
+                        ("F ou F11", "Aperçu en plein écran (Échap pour revenir)"),
                         ("Échap", "Désélectionner, fermer les fenêtres"),
                     ] {
                         ui.label(RichText::new(k).monospace());

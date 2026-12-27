@@ -716,6 +716,72 @@ impl App {
         self.transport(ui);
     }
 
+    /// The preview alone on the whole screen; the controls show when the mouse moves.
+    pub fn fullscreen_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        let resp = ui.interact(rect, egui::Id::new("fullscreen_picture"), Sense::click());
+        let (w, h) = (self.p.width.max(1) as f32, self.p.height.max(1) as f32);
+        let fit = (rect.width() / w).min(rect.height() / h);
+        self.player_px = w.max(h) * fit * ctx.pixels_per_point();
+        let tex = self.update_preview(&ctx);
+        let painter = ui.painter_at(rect);
+        if let Some(tex) = &tex {
+            let sz = tex.size_vec2();
+            let s = (rect.width() / sz.x).min(rect.height() / sz.y);
+            painter.image(tex.id(), Rect::from_center_size(rect.center(), sz * s), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        #[cfg(test)]
+        self.test_rects.push(("fullscreen".into(), rect));
+        let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed());
+        if moved {
+            self.fs_moved = self.now;
+        }
+        let show = !self.playing || self.now - self.fs_moved < 2.5;
+        if resp.double_clicked() {
+            self.set_fullscreen(false);
+            return;
+        }
+        if resp.clicked() {
+            self.toggle_play();
+        }
+        if !show {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            if self.playing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 96.0), rect.max);
+        painter.rect_filled(bar, 0.0, Color32::from_black_alpha(170));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(24.0, 12.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        self.scrub_bar(&mut child);
+        child.add_space(8.0);
+        child.horizontal(|ui| {
+            let now = self.cur_time();
+            let play = egui::Button::new(RichText::new(if self.playing { "⏸" } else { "▶" }).size(22.0).color(Color32::from_rgb(35, 20, 8))).fill(ACCENT).corner_radius(20).min_size(vec2(60.0, 38.0));
+            if ui.add(play).on_hover_text("Lecture / pause (Espace)").clicked() {
+                self.toggle_play();
+            }
+            if ui.add(egui::Button::new(RichText::new("⏪ 5 s").size(15.0)).min_size(vec2(60.0, 34.0))).clicked() {
+                self.seek((now - 5.0).max(0.0));
+            }
+            if ui.add(egui::Button::new(RichText::new("5 s ⏩").size(15.0)).min_size(vec2(60.0, 34.0))).clicked() {
+                self.seek(now + 5.0);
+            }
+            ui.label(RichText::new(format!("{} / {}", fmt_time(now), fmt_time(self.total_time()))).monospace().size(15.0).color(Color32::WHITE));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = ui.add(egui::Button::new(RichText::new("✖ Quitter le plein écran").size(15.0)).min_size(vec2(0.0, 34.0))).on_hover_text("Échap ou double-clic sur l'image");
+                #[cfg(test)]
+                self.test_rects.push(("fullscreen_exit".into(), b.rect));
+                if b.clicked() {
+                    self.set_fullscreen(false);
+                }
+            });
+        });
+    }
+
     fn scrub_bar(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
         let (r, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click_and_drag());
@@ -791,6 +857,9 @@ impl App {
                 self.seek(total);
             }
             ui.toggle_value(&mut self.loop_play, RichText::new("🔁").size(16.0)).on_hover_text("Lire en boucle");
+            if ui.add(egui::Button::new(RichText::new("⛶").size(18.0)).min_size(vec2(40.0, 34.0))).on_hover_text("Plein écran (touche F) ; Échap pour revenir").clicked() {
+                self.set_fullscreen(true);
+            }
             let room = ui.available_width();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.on(Feature::Scopes) && room > 110.0 {

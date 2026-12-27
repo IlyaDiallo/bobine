@@ -189,6 +189,9 @@ pub struct App {
     pub loc_filter: u8,
     /// Longest side of the player's picture on screen, in real pixels (last frame).
     pub player_px: f32,
+    /// The preview fills the whole screen; when the mouse last moved there.
+    pub fullscreen: bool,
+    pub fs_moved: f64,
     /// Inside / outside answers, by project and file (asking the disk every frame is slow).
     pub outside_cache: std::cell::RefCell<HashMap<(PathBuf, String), bool>>,
     /// Scroll the clip settings to this section on the next frame (« blancs », « sous-titres »).
@@ -339,6 +342,8 @@ impl App {
             gather_after_save: false,
             loc_filter: 0,
             player_px: 960.0,
+            fullscreen: false,
+            fs_moved: 0.0,
             outside_cache: Default::default(),
             section_focus: None,
             transcribe: None,
@@ -411,6 +416,9 @@ impl App {
             app.open_path(last.into());
         } else if opts.demo {
             app.build_demo();
+            if opts.screenshot.is_some() && std::env::var_os("BOBINE_SHOT_FULLSCREEN").is_some() {
+                app.fullscreen = true;
+            }
             // Pictures for checks can show a progressive zoom on the first clip.
             if opts.screenshot.is_some() && std::env::var_os("BOBINE_SHOT_ZOOM").is_some() {
                 if let Some(id) = app.p.main_order().first().copied() {
@@ -1528,6 +1536,54 @@ impl App {
         }
     }
 
+    /// The preview on the whole screen, or back to the editing window.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        if self.fullscreen == on {
+            return;
+        }
+        self.fullscreen = on;
+        self.fs_moved = self.now;
+        self.drag = None;
+        if let Some(ctx) = &self.ctx_clone {
+            if self.screenshot.is_none() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+            }
+        }
+    }
+
+    fn fullscreen_keys(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        let (esc, f, space, left, right, home) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::F) || i.key_pressed(Key::F11),
+                i.key_pressed(Key::Space) || i.key_pressed(Key::K),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::Home),
+            )
+        });
+        if esc || f {
+            self.set_fullscreen(false);
+        }
+        if space {
+            self.toggle_play();
+        }
+        let now = self.cur_time();
+        if left {
+            self.seek((now - 5.0).max(0.0));
+        }
+        if right {
+            self.seek(now + 5.0);
+        }
+        if home {
+            self.seek(0.0);
+        }
+        if left || right || space || home {
+            self.fs_moved = self.now;
+        }
+    }
+
     /// Change the place of a clip on the magnetic track (0 = first).
     pub fn move_clip_place(&mut self, id: u64, k: usize) {
         self.checkpoint("Changer l'ordre des clips");
@@ -2251,6 +2307,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::I))) {
             self.import_dialog();
         }
+        if !ctx.egui_wants_keyboard_input() && !self.thumb_open && ctx.input(|i| i.key_pressed(egui::Key::F11) || i.key_pressed(egui::Key::F) && i.modifiers.is_none()) {
+            self.set_fullscreen(true);
+            return;
+        }
         // While the thumbnail editor is open, the film's keys are off (Suppr removes the chosen element).
         if self.thumb_open {
             if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
@@ -2841,7 +2901,11 @@ impl App {
         self.poll_background(&ctx);
         self.poll_recording(&ctx);
         self.handle_dropped(&ctx);
-        self.handle_keys(&ctx);
+        if self.fullscreen {
+            self.fullscreen_keys(&ctx);
+        } else {
+            self.handle_keys(&ctx);
+        }
         self.sync_audio();
         if let Some((_, pb, _)) = &self.listen {
             if pb.finished() {
@@ -2865,6 +2929,11 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 
+        if self.fullscreen {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ui, |ui| self.fullscreen_view(ui));
+            self.overlays(&ctx);
+            return;
+        }
         egui::Panel::top("top")
             .frame(egui::Frame::new().fill(BG1).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| self.top_bar(ui));

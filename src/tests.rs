@@ -2000,3 +2000,53 @@ fn compose_speed_at_screen_sizes() {
         eprintln!("{w}x{h}: {:.1} ms per frame", t0.elapsed().as_secs_f64() * 100.0);
     }
 }
+
+/// « ⛶ Plein écran »: the film alone on the screen, controls when the mouse moves, back with
+/// Échap or « Quitter le plein écran ».
+#[test]
+fn fullscreen_preview_and_back() {
+    let _turn = settings_lock();
+    use eframe::egui;
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: true, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut t = 0.0;
+    let mut step = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        t += 0.016;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 854.0)));
+        input.time = Some(t);
+        input.focused = true;
+        input.events = events;
+        app.test_rects.clear();
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        step(&mut app, vec![]);
+    }
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    step(&mut app, vec![key(egui::Key::F)]);
+    step(&mut app, vec![]);
+    assert!(app.fullscreen, "F: full screen");
+    let r = app.test_rects.iter().find(|(n, _)| n == "fullscreen").map(|x| x.1).expect("film shown alone");
+    assert_eq!(r.width(), 1440.0);
+    assert!(app.player_px > 1300.0, "sharp picture for the whole screen: {}", app.player_px);
+    // The exit button, then Échap.
+    let b = app.test_rects.iter().find(|(n, _)| n == "fullscreen_exit").map(|x| x.1).expect("controls shown while paused");
+    let c = b.center();
+    let btn = |pressed| egui::Event::PointerButton { pos: c, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    step(&mut app, vec![egui::Event::PointerMoved(c)]);
+    step(&mut app, vec![btn(true)]);
+    step(&mut app, vec![btn(false)]);
+    assert!(!app.fullscreen, "button: back to editing");
+    assert!(!app.playing, "the click on the button did not start playback");
+    app.set_fullscreen(true);
+    step(&mut app, vec![]);
+    step(&mut app, vec![key(egui::Key::Space)]);
+    assert!(app.playing, "Space plays in full screen");
+    step(&mut app, vec![key(egui::Key::Escape)]);
+    assert!(!app.fullscreen, "Échap: back");
+}
