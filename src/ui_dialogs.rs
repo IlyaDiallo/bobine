@@ -431,6 +431,7 @@ impl App {
             egui::CollapsingHeader::new(RichText::new("📜 Crédits").strong()).show(ui, |ui| {
                 ui.label("Polices Anton, Bebas Neue, Bangers et Lobster : licence SIL Open Font License 1.1. Police Permanent Marker : licence Apache 2.0.");
                 ui.label("Émojis : Twemoji, © Twitter, Inc. et autres contributeurs, licence CC-BY 4.0.");
+                ui.label("Sous-titres automatiques : whisper.cpp (licence MIT) et le modèle Whisper « small » d'OpenAI (licence MIT), téléchargés à la première utilisation.");
             });
         });
     }

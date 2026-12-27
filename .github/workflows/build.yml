@@ -69,12 +69,40 @@ jobs:
           & $iscc "/DAppVersion=$version" installer\bobine.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item dist\bobine-installation-windows-x86_64.exe .
+      - name: Speech recognition program (cache)
+        uses: actions/cache@v4
+        with:
+          path: whisper-bin
+          key: whisper-v1.9.6-${{ matrix.name }}-1
+      - name: Speech recognition program (Whisper, for « Sous-titres automatiques »)
+        shell: bash
+        run: |
+          if [ -z "$(ls whisper-bin 2>/dev/null)" ]; then
+            git clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp whisper-src
+            COMMON="-DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_SDL2=OFF -DWHISPER_CURL=OFF -DCMAKE_BUILD_TYPE=Release"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              cmake -S whisper-src -B whisper-build $COMMON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            else
+              cmake -S whisper-src -B whisper-build $COMMON "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
+            fi
+            cmake --build whisper-build --config Release --target whisper-cli -j 4
+            mkdir -p whisper-bin
+            find whisper-build -type f \( -name whisper-cli -o -name whisper-cli.exe \) -exec cp {} whisper-bin/ \;
+          fi
+          ls -la whisper-bin
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp whisper-bin/whisper-cli.exe bobine-whisper-${{ matrix.name }}.exe
+          else
+            cp whisper-bin/whisper-cli bobine-whisper-${{ matrix.name }}
+            ./bobine-whisper-${{ matrix.name }} --help > /dev/null 2>&1 || true
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: bobine-${{ matrix.name }}
           path: |
             bobine-${{ matrix.name }}.*
             bobine-installation-*
+            bobine-whisper-*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

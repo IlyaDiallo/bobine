@@ -58,10 +58,12 @@ pub enum Feature {
     Thumbnail,
     Voice,
     ZoomIn,
+    SilenceCut,
+    Transcribe,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 21] = [
+    pub const ALL: [Feature; 23] = [
         Feature::Looks,
         Feature::Titles,
         Feature::Fades,
@@ -83,13 +85,15 @@ impl Feature {
         Feature::Thumbnail,
         Feature::Voice,
         Feature::ZoomIn,
+        Feature::SilenceCut,
+        Feature::Transcribe,
     ];
 
     pub fn level(self) -> Level {
         use Feature::*;
         match self {
             Looks | Titles | Fades => Level::Beginner,
-            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail | Voice | ZoomIn => Level::Intermediate,
+            Filters | Transitions | Speed | SourceTrim | Markers | MultiTrack | FreePlacement | Thumbnail | Voice | ZoomIn | SilenceCut | Transcribe => Level::Intermediate,
             _ => Level::Expert,
         }
     }
@@ -118,6 +122,8 @@ impl Feature {
             Thumbnail => "Vignette de la vidéo",
             Voice => "Voix plus grave ou plus aiguë",
             ZoomIn => "Zoom progressif",
+            SilenceCut => "Couper les blancs",
+            Transcribe => "Sous-titres automatiques",
         }
     }
 
@@ -145,6 +151,8 @@ impl Feature {
             Thumbnail => "🖼",
             Voice => "🎤",
             ZoomIn => "🔍",
+            SilenceCut => "✂",
+            Transcribe => "💬",
         }
     }
 
@@ -172,6 +180,8 @@ impl Feature {
             Thumbnail => "Créez l'image d'aperçu de la vidéo (16:9) : fond, textes, images, flèches et formes.",
             Voice => "Changez la hauteur d'une voix sans changer sa vitesse, si possible sans toucher au reste du son.",
             ZoomIn => "Zoomez en douceur sur un point de l'image (un visage…) pendant un passage du clip.",
+            SilenceCut => "Retirez d'un coup les passages sans son (silences, hésitations) d'une vidéo ou d'un son.",
+            Transcribe => "Écrivez automatiquement ce qui est dit, en titres placés au bon moment.",
         }
     }
 }

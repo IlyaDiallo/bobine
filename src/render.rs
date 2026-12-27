@@ -401,6 +401,17 @@ fn draw_layer(
     let posy = fv(FilterKind::PositionY);
     let rot = fv(FilterKind::Rotation).to_radians();
     let mirror = fv(FilterKind::Mirror) > 0.5;
+    // Shake: a jittery offset and tilt that never repeats exactly, a little enlarged so the
+    // edges stay filled.
+    let shake = fv(FilterKind::Shake).clamp(0.0, 1.0);
+    let (zoom, posx, posy, rot) = if shake > 0.001 {
+        let t = local as f32 + (clip.id % 97) as f32 * 1.37;
+        let n = |a: f32, b: f32, c: f32| (t * a).sin() * 0.5 + (t * b + 1.3).sin() * 0.3 + (t * c + 2.1).sin() * 0.2;
+        let amp = 0.035 * shake;
+        (zoom * (1.0 + 2.2 * amp), posx + amp * n(17.0, 29.0, 43.0), posy + amp * n(19.0, 31.0, 47.0), rot + (1.5 * shake * n(11.0, 23.0, 37.0)).to_radians())
+    } else {
+        (zoom, posx, posy, rot)
+    };
     let (sw, sh) = match source {
         Source::Solid(_) => (w as f32, h as f32),
         Source::Image(img) => (img.width() as f32, img.height() as f32),

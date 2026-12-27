@@ -1573,3 +1573,171 @@ fn zoom_added_from_the_timeline_menu() {
     app.s.set_enabled(crate::features::Feature::ZoomIn, false);
     app.s.save();
 }
+
+/// « Tremblement »: the picture moves a little from one moment to the next, without showing
+/// empty edges.
+#[test]
+fn shake_filter_moves_the_picture() {
+    let mut p = Project::new(Format::Landscape);
+    p.width = 160;
+    p.height = 90;
+    let m = p.add_media(Media { id: 0, name: "photo".into(), path: Some("/tmp/y.png".into()), kind: MediaKind::Image, duration: 3600.0, duration_known: true, width: 160, height: 90, has_audio: false, color: [0; 4] });
+    let mut c = p.make_clip(m, MAIN_TRACK, 0.0).unwrap();
+    c.src_out = 5.0;
+    let mut f = Filter::new(FilterKind::Shake);
+    f.value = 1.0;
+    c.filters.push(f);
+    p.insert_clip(c);
+    let mut store = MediaStore::new(TextRenderer::new());
+    store.images.insert(m, std::sync::Arc::new(image::RgbaImage::from_fn(160, 90, |x, y| image::Rgba([(x * 255 / 160) as u8, (y * 255 / 90) as u8, 128, 255]))));
+    let text = TextRenderer::new();
+    let a = render::render_frame(&p, 1.0, 160, 90, &mut store, &text);
+    let b = render::render_frame(&p, 1.1, 160, 90, &mut store, &text);
+    assert_ne!(a.as_raw(), b.as_raw(), "moves");
+    for img in [&a, &b] {
+        for (x, y) in [(0, 0), (159, 0), (0, 89), (159, 89)] {
+            assert!(img.get_pixel(x, y)[2] > 100, "corner ({x},{y}) still filled");
+        }
+    }
+}
+
+/// « Couper les blancs »: quiet passages found from the sound, shown, then cut out — with the
+/// separated sound of the same film cut the same way.
+#[test]
+fn silences_are_found_and_cut() {
+    use crate::silence::{quiet_parts, SilenceSettings};
+    // 10 s of sound: speech, 2 s of silence at 3 s, speech, 0.4 s pause at 7 s, speech.
+    let mut peaks = vec![150u8; 1000];
+    for v in &mut peaks[300..500] {
+        *v = 1;
+    }
+    for v in &mut peaks[700..740] {
+        *v = 2;
+    }
+    let st = SilenceSettings::default();
+    let parts = quiet_parts(&peaks, 0.0, 10.0, st);
+    assert_eq!(parts.len(), 1, "the short pause is kept: {parts:?}");
+    assert!((parts[0].0 - 3.15).abs() < 0.02 && (parts[0].1 - 4.85).abs() < 0.02, "with margins: {parts:?}");
+    assert_eq!(quiet_parts(&peaks, 0.0, 10.0, SilenceSettings { min_len: 0.3, ..st }).len(), 2);
+    assert!(quiet_parts(&peaks, 0.0, 10.0, SilenceSettings { threshold_db: -55.0, ..st }).is_empty(), "lower level: nothing quiet enough");
+
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut p = Project::new(Format::Landscape);
+    let film = p.add_media(Media { id: 0, name: "film".into(), path: Some("/tmp/film.mp4".into()), kind: MediaKind::Video, duration: 10.0, duration_known: true, width: 640, height: 360, has_audio: true, color: [0; 4] });
+    let after = color_media(&mut p, [0, 0, 255]);
+    let mut c = p.make_clip(film, MAIN_TRACK, 0.0).unwrap();
+    c.muted = true;
+    let cid = p.insert_clip(c);
+    let end = p.track_end(MAIN_TRACK);
+    let mut blue = p.make_clip(after, MAIN_TRACK, end).unwrap();
+    blue.src_out = 2.0;
+    let blue = p.insert_clip(blue);
+    let sound = p.add_media(Media { id: 0, name: "film (son)".into(), path: Some("/tmp/film.mp4".into()), kind: MediaKind::Audio, duration: 10.0, duration_known: true, width: 0, height: 0, has_audio: true, color: [0; 4] });
+    let son = p.tracks.iter().position(|t| t.kind == TrackKind::Audio).unwrap();
+    let s = p.make_clip(sound, son, 0.0).unwrap();
+    let sid = p.insert_clip(s);
+    app.p = p;
+    app.waves.insert(film, std::sync::Arc::new(peaks));
+    app.analyse_silences(cid);
+    assert!(app.s.enabled(crate::features::Feature::SilenceCut), "tool switched on");
+    assert_eq!(app.silence_parts(cid).unwrap().len(), 1, "shown before cutting");
+    app.cut_silences(cid);
+    let main: Vec<_> = app.p.main_order();
+    assert_eq!(main.len(), 3, "film in two pieces, then the blue clip");
+    let total = 10.0 - 1.7;
+    assert!((app.p.clip(blue).unwrap().start - total).abs() < 0.02, "the rest moved up: {}", app.p.clip(blue).unwrap().start);
+    let sounds: Vec<_> = app.p.clips.iter().filter(|c| c.track == son).collect();
+    assert_eq!(sounds.len(), 2, "its separated sound cut the same way");
+    assert!(sounds.iter().any(|c| c.id == sid));
+    for s in &sounds {
+        assert!(app.p.clips.iter().any(|v| v.track == MAIN_TRACK && (v.start - s.start).abs() < 1e-6 && (v.src_in - s.src_in).abs() < 1e-6), "picture and sound still together");
+    }
+    app.do_undo();
+    assert_eq!(app.p.main_order().len(), 2, "one undo puts it back");
+    app.s.set_enabled(crate::features::Feature::SilenceCut, false);
+    app.s.save();
+}
+
+/// « Sous-titres automatiques »: Whisper's answer becomes titles at the bottom, on a
+/// « Sous-titres » track, at the right moments (a clip starting later in the film too).
+#[test]
+fn speech_becomes_subtitles() {
+    use crate::transcribe::{parse, wrap};
+    let json = r#"{"transcription":[
+        {"offsets":{"from":0,"to":2500},"text":" Bonjour à tous et bienvenue dans cette vidéo de vacances au bord de la mer."},
+        {"offsets":{"from":2500,"to":2900},"text":" [BLANK_AUDIO]"},
+        {"offsets":{"from":3000,"to":5000},"text":" (rires)"},
+        {"offsets":{"from":5000,"to":7000},"text":" On commence ?"}]}"#;
+    let segs = parse(json, 30);
+    assert_eq!(segs.len(), 2, "silence and laughter left out");
+    assert_eq!(segs[0].text, "Bonjour à tous et bienvenue\ndans cette vidéo de vacances\nau bord de la mer.");
+    assert_eq!(wrap("un deux trois", 7), "un deux\ntrois");
+
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: Some(crate::features::Level::Beginner), open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    let mut p = Project::new(Format::Landscape);
+    let film = p.add_media(Media { id: 0, name: "film".into(), path: Some("/tmp/film.mp4".into()), kind: MediaKind::Video, duration: 30.0, duration_known: true, width: 640, height: 360, has_audio: true, color: [0; 4] });
+    let first = color_media(&mut p, [0, 0, 255]);
+    let mut b = p.make_clip(first, MAIN_TRACK, 0.0).unwrap();
+    b.src_out = 4.0;
+    p.insert_clip(b);
+    let mut c = p.make_clip(film, MAIN_TRACK, 4.0).unwrap();
+    c.src_in = 10.0; // the passage listened to starts 10 s into the film
+    c.src_out = 20.0;
+    let cid = p.insert_clip(c);
+    app.p = p;
+    assert_eq!(app.add_subtitles(cid, &segs), 2);
+    let track = app.p.tracks.iter().position(|t| t.name == "Sous-titres").expect("track made");
+    let subs: Vec<_> = app.p.clips.iter().filter(|c| c.track == track).cloned().collect();
+    assert_eq!(subs.len(), 2);
+    assert!((subs[0].start - 4.0).abs() < 1e-9 && (subs[0].duration() - 2.5).abs() < 1e-9);
+    assert!((subs[1].start - 9.0).abs() < 1e-9);
+    let t = subs[0].text.as_ref().unwrap();
+    assert!(t.pos == TextPos::Bottom && t.background);
+    // Doing it again replaces them instead of adding more.
+    app.add_subtitles(cid, &segs);
+    assert_eq!(app.p.clips.iter().filter(|c| c.track == track).count(), 2);
+    assert_eq!(app.p.media.iter().filter(|m| m.name == "Sous-titres").count(), 1, "one entry in the files");
+    // They show on the picture.
+    let mut store = MediaStore::new(TextRenderer::new());
+    let text = TextRenderer::new();
+    let mut q = app.p.clone();
+    q.clips.retain(|c| c.track == track);
+    q.width = 320;
+    q.height = 180;
+    let img = render::render_frame(&q, 5.0, 320, 180, &mut store, &text);
+    let lit = (0..320).flat_map(|x| (120..180).map(move |y| (x, y))).filter(|&(x, y)| img.get_pixel(x, y)[0] > 200).count();
+    assert!(lit > 100, "white letters at the bottom: {lit}");
+}
+
+/// Real speech recognition with a Whisper program and voice model already on this computer
+/// (BOBINE_WHISPER, BOBINE_WHISPER_MODEL, BOBINE_SPEECH = a sound file with English speech).
+#[test]
+#[ignore]
+fn whisper_writes_what_is_said() {
+    let path = std::env::var("BOBINE_SPEECH").expect("BOBINE_SPEECH");
+    let st = crate::transcribe::start(path, 0.0, 11.0, "en", 30, || {});
+    let t0 = std::time::Instant::now();
+    loop {
+        let s = st.lock().unwrap().clone();
+        match s {
+            crate::transcribe::State::Done(segs) => {
+                let all: String = segs.iter().map(|s| s.text.replace('\n', " ")).collect::<Vec<_>>().join(" ");
+                eprintln!("{segs:?}");
+                assert!(all.to_lowercase().contains("country"), "{all}");
+                assert!(segs.len() >= 2 && segs.windows(2).all(|w| w[0].start <= w[1].start));
+                break;
+            }
+            crate::transcribe::State::Failed(e) => panic!("{e}"),
+            _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    eprintln!("done in {:.1} s", t0.elapsed().as_secs_f32());
+}

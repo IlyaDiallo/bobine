@@ -700,6 +700,32 @@ impl App {
                     }
                 }
             }
+            // « Couper les blancs »: what will be cut, in red.
+            if self.silence_preview == Some(c.id) {
+                if let Some(parts) = self.silence_parts(c.id) {
+                    let red = Color32::from_rgb(235, 70, 70);
+                    for (a, b) in parts {
+                        let xa = to_x(c.start + (a - c.src_in) / c.speed).max(cr.left());
+                        let xb = to_x(c.start + (b - c.src_in) / c.speed).min(cr.right());
+                        if xb > xa {
+                            let r = Rect::from_min_max(pos2(xa, cr.top() + 18.0), pos2(xb, cr.bottom()));
+                            clip_p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(150, 20, 20, 215));
+                            let mut hx = r.left() - r.height();
+                            while hx < r.right() {
+                                let a = pos2(hx.max(r.left()), r.bottom() - (hx.max(r.left()) - hx));
+                                let bx = (hx + r.height()).min(r.right());
+                                let b = pos2(bx, r.bottom() - (bx - hx));
+                                clip_p.line_segment([a, b], Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 120, 120, 150)));
+                                hx += 8.0;
+                            }
+                            clip_p.line_segment([r.left_top(), r.right_top()], Stroke::new(3.0, red));
+                            if r.width() > 14.0 {
+                                clip_p.text(r.center(), Align2::CENTER_CENTER, "✂", FontId::proportional(12.0), Color32::WHITE);
+                            }
+                        }
+                    }
+                }
+            }
             // Keyframes.
             if show_kf {
                 for f in &c.filters {
@@ -871,6 +897,18 @@ impl App {
             if self.on(Feature::FreePlacement) && ui.button("⊟ Retirer en laissant un vide").clicked() {
                 self.delete_selected(false);
                 ui.close();
+            }
+            let sound = self.p.clip(id).and_then(|c| self.p.media(c.media)).map(|m| m.has_audio && m.path.is_some() && matches!(m.kind, MediaKind::Video | MediaKind::Audio)).unwrap_or(false);
+            if sound && n == 1 {
+                ui.separator();
+                if ui.button("✂ Couper les blancs…").on_hover_text("Montre en rouge les passages sans son de ce clip, puis les retire d'un coup.").clicked() {
+                    self.analyse_silences(id);
+                    ui.close();
+                }
+                if ui.button("💬 Sous-titres automatiques…").on_hover_text("Écrit ce qui est dit dans ce clip, en titres placés au bon moment.").clicked() {
+                    self.start_transcription(id);
+                    ui.close();
+                }
             }
             let visual = self.p.clip(id).and_then(|c| self.p.media(c.media)).map(|m| m.kind.is_visual() && m.kind != MediaKind::Title).unwrap_or(false);
             if visual {

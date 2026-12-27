@@ -117,6 +117,7 @@ pub enum FilterKind {
     PositionY,
     Rotation,
     Mirror,
+    Shake,
 }
 
 pub struct FilterInfo {
@@ -141,7 +142,7 @@ impl FilterKind {
         FilterKind::Invert,
         FilterKind::Vignette,
     ];
-    pub const OTHER: [FilterKind; 2] = [FilterKind::Blur, FilterKind::Opacity];
+    pub const OTHER: [FilterKind; 3] = [FilterKind::Blur, FilterKind::Opacity, FilterKind::Shake];
     pub const TRANSFORM: [FilterKind; 5] = [
         FilterKind::Zoom,
         FilterKind::PositionX,
@@ -177,6 +178,7 @@ impl FilterKind {
             FilterKind::PositionY => f("Position verticale", "Décale l'image vers le haut ou le bas.", -1.0, 1.0, 0.0, 0.0, "", "Taille et position"),
             FilterKind::Rotation => f("Rotation", "Fait tourner l'image.", -180.0, 180.0, 10.0, 0.0, "°", "Taille et position"),
             FilterKind::Mirror => f("Miroir", "Retourne l'image horizontalement.", 0.0, 1.0, 1.0, 0.0, "", "Taille et position"),
+            FilterKind::Shake => f("Tremblement", "Fait trembler l'image, comme une caméra tenue à la main (faible) ou un choc (fort).", 0.0, 1.0, 0.4, 0.0, "", "Effets"),
         }
     }
 }

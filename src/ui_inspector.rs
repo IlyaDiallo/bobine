@@ -5,7 +5,7 @@ use crate::export::JobStatus;
 use crate::features::*;
 use crate::model::*;
 use crate::render::shorten;
-use crate::ui_panels::{color_edit, section};
+use crate::ui_panels::{accent_button, color_edit, section};
 use eframe::egui::{self, pos2, vec2, Color32, Margin, RichText, Sense, Stroke};
 use std::sync::atomic::Ordering;
 
@@ -19,6 +19,9 @@ enum Act {
     SeparateSound,
     PlayZoom(f64),
     AddZoom(f64),
+    FindSilences,
+    CutSilences,
+    Transcribe,
 }
 
 fn filter_row(ui: &mut egui::Ui, f: &mut Filter, local: f64, inside: bool, kf: bool, fr: f64) -> bool {
@@ -269,6 +272,101 @@ impl App {
                     ui.add_enabled(c.pitch.abs() >= 0.05, egui::Checkbox::new(&mut c.pitch_voice_only, "Seulement la voix"))
                         .on_hover_text("Change surtout la voix et laisse le reste du son (musique, ambiance) tel quel. Résultat approximatif : il marche mieux avec une voix bien au centre et une musique en stéréo.");
                     ui.label(RichText::new("Le changement s'entend à la lecture et dans la vidéo exportée.").small().color(WEAK));
+                });
+            }
+            if s.enabled(Feature::SilenceCut) && media.has_audio && media.path.is_some() && matches!(media.kind, MediaKind::Video | MediaKind::Audio) {
+                section(ui, "✂ Couper les blancs", |ui| {
+                    if self.section_focus == Some("blancs") {
+                        self.section_focus = None;
+                        ui.scroll_to_cursor(Some(egui::Align::Min));
+                    }
+                    let reading = self.busy.contains(&format!("wave{}", media.id));
+                    let shown = self.silence_preview == Some(id);
+                    if !shown {
+                        ui.label(RichText::new("Retire d'un coup les passages sans son (silences, hésitations). Vous verrez d'abord en rouge ce qui sera coupé.").small().color(WEAK));
+                        if ui.button("🔍 Chercher les blancs").clicked() {
+                            acts.push(Act::FindSilences);
+                        }
+                    } else if reading || !self.waves.contains_key(&media.id) {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Écoute du son…");
+                        });
+                    } else {
+                        let mut st = self.silence;
+                        egui::Grid::new("silence").num_columns(2).show(ui, |ui| {
+                            ui.label("Niveau du blanc").on_hover_text("Les sons plus faibles que ce niveau comptent comme des blancs. Montez-le s'il y a un bruit de fond.");
+                            ui.add(egui::Slider::new(&mut st.threshold_db, -55.0..=-15.0).step_by(1.0).suffix(" dB"));
+                            ui.end_row();
+                            ui.label("Durée minimale").on_hover_text("Les blancs plus courts sont gardés (respirations entre les mots).");
+                            ui.add(egui::Slider::new(&mut st.min_len, 0.3..=3.0).step_by(0.1).suffix(" s"));
+                            ui.end_row();
+                            ui.label("Marge gardée").on_hover_text("Un peu de silence gardé de chaque côté, pour ne pas couper le début ou la fin des mots.");
+                            ui.add(egui::Slider::new(&mut st.margin, 0.0..=0.5).step_by(0.05).suffix(" s"));
+                            ui.end_row();
+                        });
+                        self.silence = st;
+                        let parts = self.silence_parts(id).unwrap_or_default();
+                        let total: f64 = parts.iter().map(|(a, b)| (b - a) / c.speed).sum();
+                        if parts.is_empty() {
+                            ui.label(RichText::new("Aucun blanc trouvé : baissez la durée minimale ou montez le niveau.").color(WEAK));
+                        } else {
+                            ui.label(format!("{} blanc{} en rouge sur la frise, {} en tout.", parts.len(), if parts.len() > 1 { "s" } else { "" }, fmt_time(total)));
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(!parts.is_empty(), accent_button(&format!("✂ Couper {} blanc{}", parts.len(), if parts.len() > 1 { "s" } else { "" }), 14.0)).clicked() {
+                                acts.push(Act::CutSilences);
+                            }
+                            if ui.button("Annuler").clicked() {
+                                self.silence_preview = None;
+                            }
+                        });
+                    }
+                });
+            }
+            if s.enabled(Feature::Transcribe) && media.has_audio && media.path.is_some() && matches!(media.kind, MediaKind::Video | MediaKind::Audio) {
+                section(ui, "💬 Sous-titres automatiques", |ui| {
+                    if self.section_focus == Some("sous-titres") {
+                        self.section_focus = None;
+                        ui.scroll_to_cursor(Some(egui::Align::Min));
+                    }
+                    use crate::transcribe::{State, LANGUAGES};
+                    let job = self.transcribe.as_ref().filter(|(cid, _)| *cid == id).map(|(_, st)| st.lock().unwrap().clone());
+                    match job {
+                        Some(State::Downloading { done, total }) => {
+                            let mb = |b: u64| format!("{:.0} Mo", b as f64 / 1e6);
+                            let frac = total.map(|t| done as f32 / t.max(1) as f32).unwrap_or(0.0);
+                            ui.label("Première fois : téléchargement de la reconnaissance de la parole…");
+                            ui.add(egui::ProgressBar::new(frac).text(match total { Some(t) => format!("{} / {}", mb(done), mb(t)), None => mb(done) }));
+                        }
+                        Some(State::Preparing) | Some(State::Listening(_)) => {
+                            let p = if let Some(State::Listening(p)) = job { p } else { 0.0 };
+                            ui.label("Écoute de ce qui est dit…");
+                            ui.add(egui::ProgressBar::new(p).show_percentage().animate(true));
+                        }
+                        _ => {
+                            ui.label(RichText::new("Écrit ce qui est dit dans ce clip, en titres placés en bas de l'image au bon moment. Tout se passe sur cet ordinateur.").small().color(WEAK));
+                            ui.horizontal(|ui| {
+                                ui.label("Langue parlée");
+                                let mut k = self.transcribe_lang.min(LANGUAGES.len() - 1);
+                                egui::ComboBox::from_id_salt("transcribe_lang").selected_text(LANGUAGES[k].1).show_ui(ui, |ui| {
+                                    for (i, (_, name)) in LANGUAGES.iter().enumerate() {
+                                        ui.selectable_value(&mut k, i, *name);
+                                    }
+                                });
+                                self.transcribe_lang = k;
+                            });
+                            let first = !crate::transcribe::installed();
+                            let b = ui.add(accent_button("💬 Écrire les sous-titres", 14.0));
+                            let b = if first { b.on_hover_text("La première fois, environ 190 Mo sont téléchargés (une seule fois).") } else { b };
+                            if b.clicked() {
+                                acts.push(Act::Transcribe);
+                            }
+                            if first {
+                                ui.label(RichText::new("La première fois : environ 190 Mo à télécharger.").small().color(WEAK));
+                            }
+                        }
+                    }
                 });
             }
             if s.enabled(Feature::ZoomIn) && media.kind.is_visual() {
@@ -576,6 +674,9 @@ impl App {
                     }
                 }
                 Act::AddZoom(t) => self.add_zoom_at(id, t),
+                Act::FindSilences => self.analyse_silences(id),
+                Act::CutSilences => self.cut_silences(id),
+                Act::Transcribe => self.start_transcription(id),
                 Act::SeparateSound => {
                     let sel = self.selection();
                     self.separate_sound(&sel);

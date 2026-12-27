@@ -15,7 +15,9 @@ mod model;
 mod preview;
 mod render;
 mod safety;
+mod silence;
 mod thumb;
+mod transcribe;
 #[cfg(test)]
 mod tests;
 mod ui_dialogs;

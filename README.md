@@ -31,7 +31,11 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
   pour couper et supprimer sans désynchroniser le son et l'image
 - Aperçu des fichiers avant de les placer, écoute des sons, enregistrement au micro
 - Son d'une vidéo séparable sur une piste dédiée, voix plus grave ou plus aiguë
-- Zoom progressif vers un point choisi dans l'image (par exemple un visage)
+- Zooms progressifs enchaînés vers des points choisis dans l'image (par exemple un visage)
+- Coupure automatique des blancs (passages sans son), montrés en rouge avant de couper
+- Sous-titres automatiques : ce qui est dit est écrit en titres au bon moment, sur l'ordinateur
+  même (reconnaissance de la parole Whisper, environ 190 Mo téléchargés la première fois)
+- Filtre tremblement de l'image
 - Import direct des fichiers zip (par exemple des photos téléchargées) : pas besoin de les extraire
 - Titres (6 polices au choix, émojis en couleur), fondus, transitions, filtres, images clés, repères
 - Création de vignettes 16:9 : fond, textes, images, flèches, traits, rectangles, cercles, émojis
@@ -57,3 +61,5 @@ Le programme se trouve ensuite dans `target/release/`.
   Permanent Marker : licence Apache 2.0 (fichiers de licence dans `assets/fonts/`).
 - Émojis : [Twemoji](https://github.com/jdecked/twemoji), © Twitter, Inc. et autres
   contributeurs, licence CC-BY 4.0 (`assets/emoji/LICENSE-GRAPHICS.txt`).
+- Reconnaissance de la parole : [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (licence MIT)
+  et le modèle Whisper « small » d'OpenAI (licence MIT), téléchargés à la première utilisation.

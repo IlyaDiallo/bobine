@@ -174,6 +174,14 @@ pub struct App {
     pub update_now: bool,
     /// Choosing the zoom's target point with a click in the player.
     pub zoom_pick: bool,
+    /// « Couper les blancs »: settings, and the clip whose quiet parts are shown in red.
+    pub silence: crate::silence::SilenceSettings,
+    pub silence_preview: Option<u64>,
+    /// Scroll the clip settings to this section on the next frame (« blancs », « sous-titres »).
+    pub section_focus: Option<&'static str>,
+    /// « Sous-titres automatiques »: the clip being listened to, and how far it is.
+    pub transcribe: Option<(u64, Arc<std::sync::Mutex<crate::transcribe::State>>)>,
+    pub transcribe_lang: usize,
     /// Which zoom of the selected clip the player click sets the point of.
     pub zoom_edit: usize,
     /// Scroll the clip settings to the zoom section on the next frame.
@@ -311,6 +319,11 @@ impl App {
             upd: None,
             update_now: false,
             zoom_pick: false,
+            silence: Default::default(),
+            silence_preview: None,
+            section_focus: None,
+            transcribe: None,
+            transcribe_lang: 0,
             zoom_edit: 0,
             zoom_focus: false,
             ctx_time: 0.0,
@@ -369,6 +382,12 @@ impl App {
         let last = app.recent_projects().into_iter().next();
         if let Some(path) = opts.open {
             app.open_path(path);
+            // Pictures for checks can show the silences of the first clip.
+            if opts.screenshot.is_some() && std::env::var_os("BOBINE_SHOT_SILENCE").is_some() {
+                if let Some(id) = app.p.main_order().first().copied() {
+                    app.analyse_silences(id);
+                }
+            }
         } else if let (true, Some(last)) = (reopen, last) {
             app.open_path(last.into());
         } else if opts.demo {
@@ -1210,6 +1229,153 @@ impl App {
         let b1 = (b0 + 1.5 * c.speed).min(c.src_out).max(b0 + 0.1);
         z.back = Some([b0, b1]);
         self.commit_clip(c, "Zoom progressif");
+    }
+
+    /// « Couper les blancs »: read the clip's sound (in the background) and show its quiet parts.
+    pub fn analyse_silences(&mut self, clip_id: u64) {
+        let Some(c) = self.p.clip(clip_id).cloned() else { return };
+        if !self.s.enabled(Feature::SilenceCut) {
+            self.s.set_enabled(Feature::SilenceCut, true);
+            self.s.save();
+        }
+        self.sel = Some(clip_id);
+        self.right_tab = RightTab::Clip;
+        self.silence_preview = Some(clip_id);
+        self.section_focus = Some("blancs");
+        let id = c.media;
+        if self.waves.contains_key(&id) || self.busy.contains(&format!("wave{id}")) {
+            return;
+        }
+        if media::tools().is_none() {
+            self.toast("Il faut d'abord installer FFmpeg pour lire le son (bouton en bas à droite).", ToastKind::Info);
+            return;
+        }
+        let Some(path) = self.p.media(id).and_then(|m| m.path.clone()) else { return };
+        self.wave_tried.insert(id);
+        self.busy.push(format!("wave{id}"));
+        self.background(move || Bg::Wave(id, media::waveform(&path)));
+    }
+
+    /// The quiet parts of a clip (seconds of its file), once its sound has been read.
+    pub fn silence_parts(&self, clip_id: u64) -> Option<Vec<(f64, f64)>> {
+        let c = self.p.clip(clip_id)?;
+        let peaks = self.waves.get(&c.media)?;
+        Some(crate::silence::quiet_parts(peaks, c.src_in, c.src_out, self.silence))
+    }
+
+    pub fn cut_silences(&mut self, clip_id: u64) {
+        let Some(parts) = self.silence_parts(clip_id) else { return };
+        if parts.is_empty() {
+            self.toast("Aucun blanc trouvé avec ces réglages.", ToastKind::Info);
+            return;
+        }
+        let end = self.p.clip(clip_id).map(|c| c.end()).unwrap_or(0.0);
+        let track = self.p.clip(clip_id).map(|c| c.track).unwrap_or(MAIN_TRACK);
+        self.checkpoint("Couper les blancs");
+        let removed = self.p.cut_out_parts(clip_id, &parts);
+        self.silence_preview = None;
+        self.rev += 1;
+        let later_elsewhere = self.p.is_magnetic(track) && self.p.clips.iter().any(|o| o.track != track && o.end() > end - removed + 0.01 && o.start >= end - 0.01);
+        let mut msg = format!("✂ {} blanc{} coupé{} : {} en moins.", parts.len(), if parts.len() > 1 { "s" } else { "" }, if parts.len() > 1 { "s" } else { "" }, crate::model::fmt_time(removed));
+        if later_elsewhere {
+            msg += "\nLa suite du montage a avancé : vérifiez les titres et les sons placés après ce clip.";
+        }
+        self.toast(msg, ToastKind::Success);
+    }
+
+    /// Characters per subtitle line for this project's shape.
+    fn subtitle_chars(&self) -> usize {
+        ((self.p.width as f32 / self.p.height.max(1) as f32 * 30.0) as usize).clamp(16, 52)
+    }
+
+    /// « Sous-titres automatiques »: listen to the clip (in the background).
+    pub fn start_transcription(&mut self, clip_id: u64) {
+        let Some(c) = self.p.clip(clip_id).cloned() else { return };
+        if !self.s.enabled(Feature::Transcribe) {
+            self.s.set_enabled(Feature::Transcribe, true);
+            self.s.save();
+        }
+        self.sel = Some(clip_id);
+        self.right_tab = RightTab::Clip;
+        if self.transcribe.as_ref().is_some_and(|(_, st)| !matches!(*st.lock().unwrap(), crate::transcribe::State::Done(_) | crate::transcribe::State::Failed(_))) {
+            self.toast("Des sous-titres sont déjà en cours d'écriture : attendez qu'ils soient finis.", ToastKind::Info);
+            return;
+        }
+        self.section_focus = Some("sous-titres");
+        let Some(path) = self.p.media(c.media).and_then(|m| m.path.clone()) else { return };
+        let lang = crate::transcribe::LANGUAGES[self.transcribe_lang.min(crate::transcribe::LANGUAGES.len() - 1)].0;
+        let ctx = self.ctx_clone.clone();
+        let st = crate::transcribe::start(path, c.src_in, c.src_out, lang, self.subtitle_chars(), move || {
+            if let Some(c) = &ctx {
+                c.request_repaint();
+            }
+        });
+        self.transcribe = Some((clip_id, st));
+    }
+
+    fn poll_transcription(&mut self) {
+        let Some((id, st)) = self.transcribe.clone() else { return };
+        let state = st.lock().unwrap().clone();
+        match state {
+            crate::transcribe::State::Done(segs) => {
+                self.transcribe = None;
+                let n = self.add_subtitles(id, &segs);
+                if n == 0 {
+                    self.toast("Aucune parole reconnue dans ce clip.", ToastKind::Info);
+                } else {
+                    self.toast(format!("💬 {n} sous-titre{} ajouté{} sur la piste « Sous-titres ». Cliquez sur l'un d'eux pour corriger son texte.", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }), ToastKind::Success);
+                }
+            }
+            crate::transcribe::State::Failed(e) => {
+                self.transcribe = None;
+                self.toast(format!("Sous-titres impossibles : {e}."), ToastKind::Warn);
+            }
+            _ => {}
+        }
+    }
+
+    /// Put the recognised speech of a clip on the « Sous-titres » track, as titles at the
+    /// bottom of the picture (replacing the subtitles already there for this clip).
+    pub fn add_subtitles(&mut self, clip_id: u64, segs: &[crate::transcribe::Segment]) -> usize {
+        let Some(c) = self.p.clip(clip_id).cloned() else { return 0 };
+        self.checkpoint("Sous-titres automatiques");
+        let track = match self.p.tracks.iter().position(|t| t.name == "Sous-titres" && t.kind == TrackKind::Video) {
+            Some(t) => t,
+            None => {
+                self.p.tracks.push(Track { name: "Sous-titres".into(), kind: TrackKind::Video, muted: false, hidden: false, locked: false });
+                self.p.tracks.len() - 1
+            }
+        };
+        let eps = 0.01;
+        self.p.clips.retain(|o| !(o.track == track && o.start >= c.start - eps && o.end() <= c.end() + eps));
+        let media = match self.p.media.iter().find(|m| m.kind == MediaKind::Title && m.name == "Sous-titres") {
+            Some(m) => m.id,
+            None => self.p.add_media(Media { id: 0, name: "Sous-titres".into(), path: None, kind: MediaKind::Title, duration: 3600.0, duration_known: true, width: 0, height: 0, has_audio: false, color: [0, 0, 0, 0] }),
+        };
+        let mut placed = 0;
+        let times: Vec<(f64, f64)> = segs.iter().map(|s| (c.start + s.start / c.speed, (c.start + s.end / c.speed).min(c.end()))).collect();
+        for (i, s) in segs.iter().enumerate() {
+            let (a, mut b) = times[i];
+            if let Some(next) = times.get(i + 1) {
+                b = b.min(next.0);
+            }
+            if a >= c.end() - 0.05 || b - a < 0.2 {
+                continue;
+            }
+            // Another clip already on the track at that moment (outside this clip): skip.
+            if self.p.clips.iter().any(|o| o.track == track && o.start < b - eps && o.end() > a + eps) {
+                continue;
+            }
+            let Some(mut t) = self.p.make_clip(media, track, a) else { continue };
+            t.src_out = t.src_in + (b - a);
+            t.fade_in = 0.0;
+            t.fade_out = 0.0;
+            t.text = Some(TextStyle { text: s.text.clone(), size: 0.055, background: true, bg_color: [0, 0, 0, 150], shadow: false, pos: TextPos::Bottom, ..TextStyle::default() });
+            self.p.clips.push(t);
+            placed += 1;
+        }
+        self.rev += 1;
+        placed
     }
 
     /// Change the place of a clip on the magnetic track (0 = first).
@@ -2518,6 +2684,7 @@ impl App {
         self.poll_jobs();
         self.poll_ffmpeg_install();
         self.poll_update();
+        self.poll_transcription();
         self.watch_title_defaults(&ctx);
         self.check_suggestions();
         if self.jobs.iter().any(|j| j.status() == JobStatus::Running) {
