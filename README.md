@@ -29,6 +29,9 @@ avec le bouton « 🔄 Mettre à jour » en bas à droite). Réglage dans Aide �
 
 - Frise de montage aimantée, pistes vidéo, titres et son, option « Toutes les pistes »
   pour couper et supprimer sans désynchroniser le son et l'image
+- Insertion d'un fichier n'importe où (à la ligne rouge, au début, entre deux clips) sans décaler le son
+- Trous noirs laissés par une suppression faciles à remplir : une image glissée dessus en prend la place
+- Bibliothèque : fichiers communs à tous les projets (logo, musique, générique…)
 - Aperçu des fichiers avant de les placer, écoute des sons, enregistrement au micro
 - Son d'une vidéo séparable sur une piste dédiée, voix plus grave ou plus aiguë
 - Zooms progressifs enchaînés vers des points choisis dans l'image (par exemple un visage)
