@@ -371,11 +371,24 @@ impl App {
                 self.show_rec = true;
                 self.rec_error = None;
             }
+            let lib = self.show_library;
+            if ui
+                .selectable_label(lib, lb("📚", "Bibliothèque"))
+                .on_hover_text("Fichiers communs à tous vos projets (logo, musique, générique…). Cliquez encore pour revenir aux fichiers du projet.")
+                .clicked()
+            {
+                self.show_library = !lib;
+                self.library_scan = -10.0;
+            }
             if self.s.level >= Level::Intermediate && ui.button(lb("📺", "Mire")).on_hover_text("Ajoute des barres de couleur de test.").clicked() {
                 self.add_color_or_pattern(MediaKind::TestPattern);
             }
         });
         ui.separator();
+        if self.show_library {
+            self.library_view(ui);
+            return;
+        }
         let items = self.sorted_media();
         if items.is_empty() {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::click());
@@ -501,6 +514,66 @@ impl App {
         });
     }
 
+    /// The library: files shared by all projects, each one added to this project in a click.
+    fn library_view(&mut self, ui: &mut egui::Ui) {
+        self.refresh_library(false);
+        let dir = self.library_dir();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("📚 Bibliothèque").strong());
+            if ui.small_button("📂 Ouvrir le dossier").on_hover_text(format!("{}\nPosez-y vos fichiers communs : ils apparaissent ici.", dir.display())).clicked() {
+                crate::library::open_folder(&dir);
+            }
+            if ui.small_button("Changer…").on_hover_text("Choisir un autre dossier pour la bibliothèque").clicked() {
+                self.pick_library_dir();
+            }
+        });
+        if self.busy.iter().any(|b| b == "library") {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Copie dans la bibliothèque…").color(ACCENT));
+            });
+        }
+        if self.library.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("La bibliothèque est vide.").color(TEXT));
+            ui.label(RichText::new("Clic droit sur un fichier du projet : « 📚 Mettre dans la bibliothèque », ou posez des fichiers dans son dossier.").small().color(WEAK));
+            return;
+        }
+        if !self.s.compact() {
+            ui.label(RichText::new("Fichiers communs à tous vos projets.").small().color(WEAK));
+        }
+        let in_project: std::collections::HashSet<String> = self.p.media.iter().filter_map(|m| m.path.clone()).collect();
+        let mut add: Option<std::path::PathBuf> = None;
+        let entries = self.library.clone();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for e in &entries {
+                egui::Frame::new().fill(BG1).corner_radius(6).inner_margin(Margin::symmetric(6, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(e.icon).size(16.0));
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&e.name).strong()).truncate()).on_hover_text(e.path.display().to_string());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(crate::library::size_text(e.size)).small().color(WEAK));
+                                let here = in_project.contains(&e.path.to_string_lossy().into_owned());
+                                if here {
+                                    ui.label(RichText::new("✔ dans le projet").small().color(GREEN));
+                                } else if ui.small_button("➕ Ajouter au projet").on_hover_text("Le fichier rejoint « Mes fichiers » de ce projet.").clicked() {
+                                    add = Some(e.path.clone());
+                                }
+                            });
+                        });
+                    });
+                });
+                ui.add_space(3.0);
+            }
+        });
+        if let Some(p) = add {
+            self.import_paths(vec![p]);
+            self.toast("📚 Ajouté au projet : retrouvez-le dans les fichiers du projet (cliquez à nouveau sur « Bibliothèque »).", ToastKind::Info);
+        }
+    }
+
     fn media_card(&mut self, ui: &mut egui::Ui, m: &Media) {
         let thumb = self.thumb(&ui.ctx().clone(), m.id);
         let outside = self.is_outside(m);
@@ -517,6 +590,8 @@ impl App {
         let viewing = self.mode == PlayerMode::Source && self.src_media == Some(m.id);
         let listening = self.listen.as_ref().filter(|l| l.0 == m.id).map(|l| l.1.clock().unwrap_or(0.0));
         let mut over_button = false;
+        let mut insert_btn = false;
+        let mut to_library = false;
         let cui = self.s.compact();
         // The card itself senses dragging *below* its buttons, so every click on a button lands on it.
         let resp = ui
@@ -568,7 +643,12 @@ impl App {
                                     }
                                 });
                             } else {
-                                ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{} {} · {}", m.kind.icon(), m.kind.label(), dur)).small().color(WEAK));
+                                    if used > 0 {
+                                        ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
+                                    }
+                                });
                             }
                             if missing {
                                 ui.label(RichText::new("⚠ fichier introuvable").small().color(Color32::from_rgb(240, 90, 90))).on_hover_text(format!("Ce fichier n'est plus à cet endroit :\n{}", m.path.clone().unwrap_or_default()));
@@ -581,7 +661,7 @@ impl App {
                     if !cui {
                     ui.horizontal_wrapped(|ui| {
                         if m.kind != MediaKind::Audio {
-                            let b = ui.small_button(if viewing { "👁 À l'écran" } else { "▶ Voir" });
+                            let b = ui.small_button(if viewing { "👁" } else { "▶" });
                             #[cfg(test)]
                             self.test_rects.push((format!("voir{}", m.id), b.rect));
                             over_button |= b.hovered();
@@ -601,8 +681,10 @@ impl App {
                         if b.on_hover_text("Ajouter à la frise (à la fin du montage)").clicked() {
                             add = true;
                         }
-                        if used > 0 {
-                            ui.label(RichText::new(format!("✔ ×{used}")).small().color(GREEN)).on_hover_text("Nombre d'utilisations sur la frise");
+                        let b = ui.small_button("⤵ Insérer");
+                        over_button |= b.hovered();
+                        if b.on_hover_text("Insérer à la ligne rouge : le clip sous la ligne est coupé en deux et la suite se décale (clic droit : « Insérer au début »).").clicked() {
+                            insert_btn = true;
                         }
                     });
                     }
@@ -628,9 +710,23 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         let can_listen = m.kind == MediaKind::Audio && m.has_audio && m.path.is_some();
+        let mut insert_at: Option<f64> = None;
+        let playhead = self.t;
         resp.context_menu(|ui| {
-            if ui.button("➕ Ajouter à la frise").clicked() {
+            if ui.button("➕ Ajouter à la fin de la frise").clicked() {
                 add = true;
+                ui.close();
+            }
+            if ui.button("⤵ Insérer à la ligne rouge").on_hover_text("Le clip sous la ligne rouge est coupé en deux et la suite se décale.").clicked() {
+                insert_at = Some(playhead);
+                ui.close();
+            }
+            if ui.button("⏮ Insérer au début").clicked() {
+                insert_at = Some(0.0);
+                ui.close();
+            }
+            if m.path.is_some() && ui.button("📚 Mettre dans la bibliothèque").on_hover_text("Copie ce fichier dans la bibliothèque, pour le retrouver dans tous vos projets.").clicked() {
+                to_library = true;
                 ui.close();
             }
             if m.kind != MediaKind::Audio && ui.button("▶ Voir dans l'aperçu").clicked() {
@@ -666,6 +762,15 @@ impl App {
         }
         if add {
             self.add_to_timeline(m.id, None);
+        }
+        if insert_btn {
+            insert_at = Some(self.t);
+        }
+        if to_library {
+            self.add_to_library(&[m.id]);
+        }
+        if let Some(t) = insert_at {
+            self.insert_media_at(m.id, t);
         }
         if src {
             self.open_source(m.id);

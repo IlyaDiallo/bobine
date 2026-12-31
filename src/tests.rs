@@ -2373,3 +2373,157 @@ fn filmstrip_shows_the_film_along_the_clip() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A main-track clip of `len` seconds from a colour, placed at the end.
+fn colour_clip(p: &mut Project, rgb: [u8; 3], len: f64) -> u64 {
+    let m = color_media(p, rgb);
+    let start = p.track_end(MAIN_TRACK);
+    let mut c = p.make_clip(m, MAIN_TRACK, start).unwrap();
+    c.src_out = len;
+    p.insert_clip(c)
+}
+
+/// A sound file clip on a sound track, across the whole film (like a separated sound).
+fn sound_under(p: &mut Project, len: f64) -> u64 {
+    let id = p.add_media(Media { id: 0, name: "son.wav".into(), path: Some("/tmp/son.wav".into()), kind: MediaKind::Audio, duration: 600.0, duration_known: true, width: 0, height: 0, has_audio: true, color: [0; 4] });
+    let tr = p.first_track_of(TrackKind::Audio, false).unwrap_or_else(|| {
+        p.tracks.push(Track { name: "Son".into(), kind: TrackKind::Audio, muted: false, hidden: false, locked: false });
+        p.tracks.len() - 1
+    });
+    let mut c = p.make_clip(id, tr, 0.0).unwrap();
+    c.src_out = len;
+    p.insert_clip(c)
+}
+
+/// Inserting a picture in the middle of a clip: the clip is cut there, the rest moves right,
+/// and the sound underneath is cut and moved too, so it stays with its picture.
+#[test]
+fn insert_in_the_middle_keeps_sound_in_place() {
+    let mut p = Project::new(Format::Landscape);
+    let a = colour_clip(&mut p, [200, 0, 0], 10.0);
+    let snd = sound_under(&mut p, 10.0);
+    let pic = color_media(&mut p, [0, 0, 200]);
+    let mut c = p.make_clip(pic, MAIN_TRACK, 4.0).unwrap();
+    c.src_out = 3.0;
+    let id = p.insert_at(c, 4.0, true);
+    let order = p.main_order();
+    assert_eq!(order.len(), 3, "the clip was cut in two around the picture");
+    assert_eq!(order[0], a);
+    assert_eq!(order[1], id);
+    let ins = p.clip(id).unwrap();
+    assert!((ins.start - 4.0).abs() < 1e-6 && (ins.duration() - 3.0).abs() < 1e-6);
+    let right = p.clip(order[2]).unwrap();
+    assert!((right.start - 7.0).abs() < 1e-6 && (right.src_in - 4.0).abs() < 1e-6, "rest at 7 s, from 4 s of the source");
+    assert!((p.duration() - 13.0).abs() < 1e-6);
+    // The sound: first part 0–4 s, second part (from 4 s of the file) moved to 7 s.
+    let parts: Vec<&Clip> = p.clips.iter().filter(|c| c.media == p.clip(snd).map(|s| s.media).unwrap()).collect();
+    assert_eq!(parts.len(), 2);
+    let late = parts.iter().find(|c| c.start > 1.0).unwrap();
+    assert!((late.start - 7.0).abs() < 1e-6 && (late.src_in - 4.0).abs() < 1e-6, "sound part at {} from {}", late.start, late.src_in);
+    // Inserting at the very start and at the end.
+    let mut c = p.make_clip(pic, MAIN_TRACK, 0.0).unwrap();
+    c.src_out = 2.0;
+    let first = p.insert_at(c, 0.0, true);
+    assert_eq!(p.main_order()[0], first);
+    assert!((p.duration() - 15.0).abs() < 1e-6);
+    let mut c = p.make_clip(pic, MAIN_TRACK, 0.0).unwrap();
+    c.src_out = 1.0;
+    let last = p.insert_at(c, p.duration(), true);
+    assert_eq!(*p.main_order().last().unwrap(), last);
+}
+
+/// A black hole left by a deletion: a picture dropped on it takes its exact place, and
+/// lengthening the clip before it eats into it instead of pushing the rest of the film.
+#[test]
+fn black_hole_is_filled_and_eaten() {
+    let mut p = Project::new(Format::Landscape);
+    let a = colour_clip(&mut p, [200, 0, 0], 4.0);
+    let b = colour_clip(&mut p, [0, 200, 0], 3.0);
+    let c = colour_clip(&mut p, [0, 0, 200], 5.0);
+    sound_under(&mut p, 12.0);
+    p.delete_clips(&[b]);
+    let order = p.main_order();
+    let gap = p.clip(order[1]).unwrap().clone();
+    assert!(p.is_filler(&gap) && (gap.duration() - 3.0).abs() < 1e-6, "a 3 s black hole");
+    // Lengthen the clip before by 1 s: the hole becomes 2 s, the last clip does not move.
+    let o = p.clip(a).unwrap().clone();
+    let f = p.filler_next_to(a, true).expect("hole after the first clip");
+    p.clip_mut(a).unwrap().src_out += 1.0;
+    p.set_filler_len(&f, f.duration() - 1.0);
+    p.pack();
+    assert!((p.clip(c).unwrap().start - 7.0).abs() < 1e-6, "the rest stays in place");
+    assert!((p.clip(gap.id).unwrap().duration() - 2.0).abs() < 1e-6);
+    // Shorter again than at first: the hole grows back.
+    p.clip_mut(a).unwrap().src_out = o.src_out - 0.5;
+    p.set_filler_len(&f, f.duration() + 0.5);
+    p.pack();
+    assert!((p.clip(c).unwrap().start - 7.0).abs() < 1e-6);
+    p.clip_mut(a).unwrap().src_out = o.src_out;
+    p.set_filler_len(&f, f.duration());
+    p.pack();
+    // Fill it with a picture: exact length, nothing else moves.
+    let pic = color_media(&mut p, [250, 250, 0]);
+    let id = p.fill_gap(gap.id, pic).unwrap();
+    let filled = p.clip(id).unwrap();
+    assert!((filled.start - 4.0).abs() < 1e-6 && (filled.duration() - 3.0).abs() < 1e-6, "{} {}", filled.start, filled.duration());
+    assert!((p.clip(c).unwrap().start - 7.0).abs() < 1e-6);
+    assert!(!p.clips.iter().any(|x| p.is_filler(x)), "no hole left");
+    // Eaten completely: the hole disappears and comes back when the trim goes back.
+    let mut q = Project::new(Format::Landscape);
+    let a = colour_clip(&mut q, [200, 0, 0], 4.0);
+    let b = colour_clip(&mut q, [0, 200, 0], 1.0);
+    colour_clip(&mut q, [0, 0, 200], 5.0);
+    sound_under(&mut q, 10.0);
+    q.delete_clips(&[b]);
+    let f = q.filler_next_to(a, true).unwrap();
+    q.set_filler_len(&f, 0.0);
+    assert!(q.clip(f.id).is_none());
+    q.set_filler_len(&f, 0.5);
+    assert!((q.clip(f.id).unwrap().duration() - 0.5).abs() < 1e-6);
+}
+
+/// The library: a project's file is copied into it, listed there, and found again from
+/// another project; sub-folders count, other files do not.
+#[test]
+fn library_shares_files_between_projects() {
+    let _turn = settings_lock();
+    std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("bobine-cfg-test"));
+    let base = std::env::temp_dir().join(format!("bobine-lib-{}", std::process::id()));
+    let lib = base.join("bibliothèque");
+    std::fs::create_dir_all(&base).unwrap();
+    let logo = base.join("logo.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&logo).unwrap();
+    let ctx = eframe::egui::Context::default();
+    let opts = crate::LaunchOptions { screenshot: None, demo: false, level: None, open: None };
+    let mut app = crate::app::App::with_context(&ctx, opts);
+    app.recovery = None;
+    app.s.library_dir = Some(lib.to_string_lossy().into_owned());
+    let id = app.p.add_media(crate::media::probe(&logo).unwrap());
+    app.add_to_library(&[id]);
+    let mut t = 0.0;
+    while !lib.join("logo.png").exists() && t < 5.0 {
+        t += 0.05;
+        frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(lib.join("logo.png").exists(), "copied into the library");
+    // Other files of the folder: a sound in a sub-folder counts, a text file does not.
+    std::fs::create_dir_all(lib.join("musiques")).unwrap();
+    std::fs::write(lib.join("musiques").join("fond.mp3"), b"x").unwrap();
+    std::fs::write(lib.join("notes.txt"), b"x").unwrap();
+    app.refresh_library(true);
+    let names: Vec<&str> = app.library.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, vec!["fond.mp3", "logo.png"]);
+    assert_eq!(app.library[0].icon, "🎵");
+    // The library view draws, in both interfaces.
+    app.show_library = true;
+    for compact in [false, true] {
+        app.s.compact_ui = Some(compact);
+        for _ in 0..3 {
+            t += 0.05;
+            frame_at(&mut app, &ctx, 1440.0, 880.0, t);
+        }
+    }
+    assert_eq!(crate::library::size_text(12_345_678), "12,3 Mo");
+    let _ = std::fs::remove_dir_all(&base);
+}

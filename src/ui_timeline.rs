@@ -282,11 +282,11 @@ impl App {
             let origin = ui.input(|i| i.pointer.press_origin()).or(hover).unwrap_or(rect.center());
             self.playing = false;
             if origin.y > rect.bottom() - SCROLLBAR - 1.0 {
-                self.drag = Some(Drag { kind: DragKind::Scrollbar { grab: origin.x }, orig: None, changed: false });
+                self.drag = Some(Drag { kind: DragKind::Scrollbar { grab: origin.x }, orig: None, changed: false, filler: None });
             } else if origin.x < x0 {
                 self.drag = None;
             } else if origin.y < rect.top() + RULER {
-                self.drag = Some(Drag { kind: DragKind::Scrub, orig: None, changed: false });
+                self.drag = Some(Drag { kind: DragKind::Scrub, orig: None, changed: false, filler: None });
             } else {
                 match hit(self, origin) {
                     Some((id, zone)) if !self.p.clip(id).map(|c| self.p.tracks[c.track].locked).unwrap_or(true) => {
@@ -304,9 +304,15 @@ impl App {
                             Zone::Right => DragKind::TrimRight { clip: id },
                             Zone::Body => DragKind::Move { clip: id, grab_dt: to_t(origin.x) - c.as_ref().map(|c| c.start).unwrap_or(0.0) },
                         };
-                        self.drag = Some(Drag { kind, orig: c, changed: false });
+                        // A black hole next to the trimmed side: lengthening the clip eats into it.
+                        let filler = match zone {
+                            Zone::Left => self.p.filler_next_to(id, false),
+                            Zone::Right => self.p.filler_next_to(id, true),
+                            Zone::Body => None,
+                        };
+                        self.drag = Some(Drag { kind, orig: c, changed: false, filler });
                     }
-                    _ => self.drag = Some(Drag { kind: DragKind::Scrub, orig: None, changed: false }),
+                    _ => self.drag = Some(Drag { kind: DragKind::Scrub, orig: None, changed: false, filler: None }),
                 }
             }
             if matches!(self.drag.as_ref().map(|d| d.kind), Some(DragKind::Scrub)) {
@@ -317,6 +323,7 @@ impl App {
             if let (Some(pos), Some(drag)) = (resp.interact_pointer_pos(), self.drag.as_ref()) {
                 let kind = drag.kind;
                 let orig = drag.orig.clone();
+                let filler = drag.filler.clone();
                 let changed = drag.changed;
                 let fr = self.p.frame();
                 match kind {
@@ -391,6 +398,10 @@ impl App {
                             c.start = ns;
                             c.fade_in = c.fade_in.min(c.duration() * 0.5);
                         }
+                        if let Some(f) = &filler {
+                            let grow = self.p.clip(clip).map(|c| c.duration()).unwrap_or(0.0) - o.duration();
+                            self.p.set_filler_len(f, f.duration() - grow);
+                        }
                         if self.p.is_magnetic(o.track) {
                             self.p.pack();
                         }
@@ -410,6 +421,10 @@ impl App {
                         if let Some(c) = self.p.clip_mut(clip) {
                             c.src_out = c.src_in + (ne - c.start) * c.speed;
                             c.fade_out = c.fade_out.min(c.duration() * 0.5);
+                        }
+                        if let Some(f) = &filler {
+                            let grow = self.p.clip(clip).map(|c| c.duration()).unwrap_or(0.0) - o.duration();
+                            self.p.set_filler_len(f, f.duration() - grow);
                         }
                         if self.p.is_magnetic(o.track) {
                             self.p.pack();
@@ -495,7 +510,12 @@ impl App {
                 } else {
                     MAIN_TRACK
                 });
-                if let Some(r) = row_of(ti) {
+                let fills = m.kind.is_visual() && m.kind != MediaKind::Title;
+                let gap = hit(self, pos).map(|h| h.0).and_then(|id| self.p.clip(id).cloned()).filter(|c| fills && self.p.is_filler(c));
+                if let (Some(g), Some(r)) = (&gap, row_of(MAIN_TRACK)) {
+                    // Over a black hole: the file will take its place.
+                    ghost = Some((Rect::from_min_max(pos2(to_x(g.start), r.top() + 3.0), pos2(to_x(g.end()), r.bottom() - 3.0)), format!("Remplir le trou : {}", m.name)));
+                } else if let Some(r) = row_of(ti) {
                     let len = if m.kind.infinite() { 5.0 } else { m.duration };
                     let xs = to_x(to_t(pos.x).max(0.0));
                     ghost = Some((Rect::from_min_max(pos2(xs, r.top() + 3.0), pos2(xs + len as f32 * pps, r.bottom() - 3.0)), m.name.clone()));
@@ -506,7 +526,22 @@ impl App {
             if let Some(pos) = hover.or(resp.interact_pointer_pos()) {
                 let (t, _) = self.snap(to_t(pos.x).max(0.0), None);
                 let ti = row_at(pos.y).unwrap_or(MAIN_TRACK);
-                self.add_to_timeline(*payload, Some((ti, t)));
+                let fills = self.p.media(*payload).is_some_and(|m| m.kind.is_visual() && m.kind != MediaKind::Title);
+                let under = hit(self, pos).map(|h| h.0).and_then(|id| self.p.clip(id).cloned());
+                match under {
+                    Some(g) if fills && self.p.is_filler(&g) => {
+                        self.fill_gap_with(g.id, *payload);
+                    }
+                    Some(c) if fills && c.track == MAIN_TRACK && self.p.is_magnetic(MAIN_TRACK) => {
+                        // Between two clips: before or after the one under the pointer; the
+                        // rest of the film (other tracks too) makes room.
+                        let at = if to_t(pos.x) < c.start + c.duration() * 0.5 { c.start } else { c.end() };
+                        self.insert_media_at(*payload, at);
+                    }
+                    _ => {
+                        self.add_to_timeline(*payload, Some((ti, t)));
+                    }
+                }
             }
         }
 
@@ -895,7 +930,41 @@ impl App {
         }
     }
 
+    /// "Insérer ici" / "Remplir ce trou": the files to choose from.
+    fn media_choice(&mut self, ui: &mut egui::Ui, label: &str, tip: &str, gap: Option<u64>, at: f64) {
+        let files = if gap.is_some() { self.visual_media() } else { self.p.media.iter().filter(|m| !(m.kind == MediaKind::Color && m.name == "Noir" && m.path.is_none())).cloned().collect() };
+        let r = ui.add_enabled_ui(!files.is_empty(), |ui| {
+            ui.menu_button(label, |ui| {
+                ui.set_min_width(220.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for m in &files {
+                        if ui.button(format!("{} {}", m.kind.icon(), crate::render::shorten(&m.name, 34))).clicked() {
+                            match gap {
+                                Some(g) => {
+                                    self.fill_gap_with(g, m.id);
+                                }
+                                None => {
+                                    self.insert_media_at(m.id, at);
+                                }
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            })
+        });
+        r.response.on_hover_text(tip).on_disabled_hover_text("Importez d'abord des fichiers dans « Mes fichiers ».");
+    }
+
     fn timeline_menu(&mut self, ui: &mut egui::Ui) {
+        if let Some(gap) = self.ctx_clip.filter(|id| self.p.clip(*id).is_some_and(|c| self.p.is_filler(c))) {
+            self.media_choice(ui, "🖼 Remplir ce trou avec…", "Le fichier prend exactement la place du trou noir : rien d'autre ne bouge.", Some(gap), 0.0);
+            ui.separator();
+        } else {
+            let at = self.ctx_time;
+            self.media_choice(ui, "⤵ Insérer ici…", "Insère un fichier à cet endroit : le clip est coupé en deux si besoin et la suite se décale (les autres pistes aussi avec « Toutes les pistes »).", None, at);
+            ui.separator();
+        }
         if let Some(id) = self.ctx_clip {
             if ui.button("✂ Couper ici").clicked() {
                 self.split_at_playhead();

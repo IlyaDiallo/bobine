@@ -7,6 +7,8 @@ mod desktop;
 mod emoji;
 mod export;
 mod icon;
+mod insert;
+mod library;
 mod features;
 mod gather;
 mod ffmpeg_install;

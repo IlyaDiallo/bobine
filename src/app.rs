@@ -39,6 +39,10 @@ pub enum Bg {
     ThumbSaveTo(Option<PathBuf>),
     /// Files copied into the project's folder: (old path, new path), and the failures.
     Gathered(Vec<(String, String)>, Vec<String>),
+    /// Files copied into the library (how many) and the failures.
+    LibraryAdded(usize, Vec<String>),
+    /// The library folder chosen in the dialog.
+    LibraryDir(Option<PathBuf>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub struct Drag {
     pub kind: DragKind,
     pub orig: Option<Clip>,
     pub changed: bool,
+    /// The black hole next to a trimmed clip, as it was: lengthening the clip eats into it.
+    pub filler: Option<Clip>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -164,6 +170,10 @@ pub struct App {
     pub export: ExportUi,
     pub jobs: Vec<Job>,
     pub show_tools: bool,
+    /// « Mes fichiers » shows the library (files shared by all projects) instead of the project's.
+    pub show_library: bool,
+    pub library: Vec<crate::library::Entry>,
+    pub library_scan: f64,
     pub show_help: bool,
     pub pending: Option<Pending>,
     allow_close: bool,
@@ -328,6 +338,9 @@ impl App {
             },
             jobs: Vec::new(),
             show_tools: false,
+            show_library: false,
+            library: Vec::new(),
+            library_scan: -10.0,
             show_help: false,
             pending: None,
             allow_close: false,
@@ -592,6 +605,24 @@ impl App {
                             self.gather_after_save = true;
                             self.toast("📥 Les fichiers seront copiés dans le dossier du projet quand vous l'enregistrerez.", ToastKind::Info);
                         }
+                    }
+                }
+                Bg::LibraryAdded(n, errors) => {
+                    self.busy.retain(|b| b != "library");
+                    self.library_scan = -10.0;
+                    if n > 0 {
+                        self.toast(format!("📚 {n} fichier(s) mis dans la bibliothèque : ils sont disponibles dans tous vos projets."), ToastKind::Success);
+                    }
+                    if let Some(e) = errors.first() {
+                        self.toast(format!("⚠ {e}"), ToastKind::Warn);
+                    }
+                }
+                Bg::LibraryDir(dir) => {
+                    self.busy.retain(|b| b != "dialog");
+                    if let Some(d) = dir {
+                        self.s.library_dir = Some(d.to_string_lossy().into_owned());
+                        self.s.save();
+                        self.library_scan = -10.0;
                     }
                 }
                 Bg::Gathered(moved, errors) => {
@@ -1099,6 +1130,88 @@ impl App {
         self.sel = Some(id);
         self.milestone(|x| x.placed += 1);
         Some(id)
+    }
+
+    /// Insert a file at time `t`: pictures and videos go on the main track (the clip there is
+    /// cut in two and the rest moves right, other tracks too with « Toutes les pistes »);
+    /// sounds and titles are simply placed at `t` on their track.
+    pub fn insert_media_at(&mut self, media_id: u64, t: f64) -> Option<u64> {
+        let m = self.p.media(media_id)?.clone();
+        if matches!(m.kind, MediaKind::Audio | MediaKind::Title) || !self.p.magnetic {
+            let tr = self.default_track(&m);
+            return self.add_to_timeline(media_id, Some((tr, t)));
+        }
+        self.checkpoint("Insérer un fichier");
+        let c = self.p.make_clip(media_id, MAIN_TRACK, t.max(0.0))?;
+        let id = self.p.insert_at(c, t.max(0.0), self.s.all_tracks);
+        self.sel = Some(id);
+        self.sel_more.clear();
+        self.milestone(|x| x.placed += 1);
+        Some(id)
+    }
+
+    /// Fill a black hole with a file (a picture takes its exact length).
+    pub fn fill_gap_with(&mut self, gap: u64, media_id: u64) -> Option<u64> {
+        self.checkpoint("Remplir un trou");
+        let id = self.p.fill_gap(gap, media_id);
+        match id {
+            Some(id) => {
+                self.sel = Some(id);
+                self.sel_more.clear();
+                self.milestone(|x| x.placed += 1);
+            }
+            None => {
+                self.undo.pop();
+            }
+        }
+        id
+    }
+
+    /// The library folder (files shared by all projects).
+    pub fn library_dir(&self) -> PathBuf {
+        self.s.library_dir.as_ref().map(PathBuf::from).unwrap_or_else(crate::library::default_dir)
+    }
+
+    /// Read the library's list again (every few seconds while it is shown).
+    pub fn refresh_library(&mut self, force: bool) {
+        if force || self.now - self.library_scan > 3.0 {
+            self.library_scan = self.now;
+            self.library = crate::library::list(&self.library_dir());
+        }
+    }
+
+    /// Copy files of the project into the library, in the background.
+    pub fn add_to_library(&mut self, ids: &[u64]) {
+        let dir = self.library_dir();
+        let files: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.p.media(*id))
+            .filter_map(|m| m.path.clone())
+            .filter(|f| !std::path::Path::new(f).starts_with(&dir))
+            .collect();
+        if files.is_empty() || self.busy.iter().any(|b| b == "library") {
+            return;
+        }
+        self.busy.push("library".into());
+        self.background(move || {
+            let (moved, errors) = crate::gather::copy_files(files, dir, std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+            Bg::LibraryAdded(moved.len(), errors)
+        });
+    }
+
+    /// Choose another folder for the library.
+    pub fn pick_library_dir(&mut self) {
+        if self.busy.iter().any(|b| b == "dialog") {
+            return;
+        }
+        self.busy.push("dialog".into());
+        let start = self.library_dir();
+        self.background(move || Bg::LibraryDir(rfd::FileDialog::new().set_title("Dossier de la bibliothèque").set_directory(start.parent().unwrap_or(&start)).pick_folder()));
+    }
+
+    /// Files that can fill a hole or be inserted on the main track (pictures and videos).
+    pub fn visual_media(&self) -> Vec<Media> {
+        self.p.media.iter().filter(|m| m.kind.is_visual() && m.kind != MediaKind::Title && !(m.kind == MediaKind::Color && m.name == "Noir" && m.path.is_none())).cloned().collect()
     }
 
     fn default_track(&mut self, m: &Media) -> usize {

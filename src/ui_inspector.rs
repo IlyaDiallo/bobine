@@ -155,6 +155,9 @@ impl App {
             ui.add_space(4.0);
         }
         ui.label(RichText::new(format!("Piste « {} » · {} – {} · durée {}", track_name, fmt_time(c.start), fmt_time(c.end()), fmt_time(c.duration()))).small().color(WEAK));
+        if self.p.is_filler(&c) {
+            ui.label(RichText::new("⬛ Trou laissé pour garder le son calé. Glissez une image ou une vidéo dessus pour le remplir (clic droit : « Remplir ce trou avec… »), ou allongez le clip voisin : le trou se réduit d'autant.").small().color(ACCENT));
+        }
         // The compact interface leaves cutting and deleting to the timeline's buttons.
         if !s.compact() {
             ui.horizontal(|ui| {

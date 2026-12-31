@@ -247,6 +247,9 @@ pub struct Settings {
     /// "Interface compacte": fewer general hints, icon buttons. None = on at the Expert level only.
     #[serde(default)]
     pub compact_ui: Option<bool>,
+    /// The library folder (files shared by all projects); None = the default one.
+    #[serde(default)]
+    pub library_dir: Option<String>,
     /// Look for a new version once a day, download it and install it when Bobine closes.
     #[serde(default = "yes")]
     pub auto_update: bool,
@@ -368,6 +371,7 @@ impl Default for Settings {
             silence_all_tracks: true,
             smooth_preview: false,
             compact_ui: None,
+            library_dir: None,
             auto_update: true,
             last_update_check: 0,
             title_defaults: None,
